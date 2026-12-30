@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CaelCert
+GenericName=Desktop Utility
+Comment=Strictly offline crypto, X.509, JWT, .env vault, SOPS/age and artifact signing workbench
+Exec=/usr/bin/caelcert %f
+Icon=caelcert
+Terminal=false
+Categories=Utility;
+StartupNotify=true
