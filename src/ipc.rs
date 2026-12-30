@@ -227,6 +227,7 @@ pub enum AppEvent {
     UpdateChecked(UpdateCheckResult),
     FontsListed(SystemFonts),
     SystemThemeChanged,
+    FocusWindow,
 }
 
 #[derive(Debug, Serialize)]

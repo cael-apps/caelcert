@@ -24,7 +24,8 @@ use cael_shell::webview::{
     WebViewLaunchOptions,
 };
 use cael_shell::window::{
-    build_zero_flash_window, toggle_always_on_top, window_hwnd, ZeroFlashWindowOptions,
+    build_zero_flash_window, toggle_always_on_top, window_hwnd, WindowGeometry,
+    ZeroFlashWindowOptions, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
 use caelcert::age_wb::{
     decrypt_bytes, encrypt_bytes, generate_age_keypair, generate_age_pq_keypair,
@@ -155,9 +156,54 @@ fn parse_cli_args() -> bool {
     new_window
 }
 
+fn safe_scale_factor(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+fn clamp_geometry_to_monitor(
+    geom: &mut WindowGeometry,
+    monitor_logical_w: u32,
+    monitor_logical_h: u32,
+) {
+    let max_w = monitor_logical_w.max(MIN_WINDOW_WIDTH);
+    let max_h = monitor_logical_h.max(MIN_WINDOW_HEIGHT);
+    geom.width = geom.width.map(|w| w.clamp(MIN_WINDOW_WIDTH, max_w));
+    geom.height = geom.height.map(|h| h.clamp(MIN_WINDOW_HEIGHT, max_h));
+}
+
+fn clamp_config_window_to_monitors<T>(
+    event_loop: &tao::event_loop::EventLoop<T>,
+    geom: &mut WindowGeometry,
+) {
+    geom.clamp();
+    let target_monitor = match (geom.x, geom.y) {
+        (Some(x), Some(y)) => event_loop.available_monitors().find(|m| {
+            let mp = m.position();
+            let ms = m.size();
+            x >= mp.x - 16
+                && x < mp.x + ms.width as i32 - 80
+                && y >= mp.y - 16
+                && y < mp.y + ms.height as i32 - 60
+        }),
+        _ => None,
+    }
+    .or_else(|| event_loop.primary_monitor())
+    .or_else(|| event_loop.available_monitors().next());
+    if let Some(m) = target_monitor {
+        let logical = m
+            .size()
+            .to_logical::<u32>(safe_scale_factor(m.scale_factor()));
+        clamp_geometry_to_monitor(geom, logical.width, logical.height);
+    }
+}
+
 fn save_window_geometry(
     window: &tao::window::Window,
-    current: &cael_shell::window::WindowGeometry,
+    current: &WindowGeometry,
     writer: &DebouncedConfigWriter<AppConfig>,
 ) {
     if window.is_minimized() {
@@ -168,12 +214,18 @@ fn save_window_geometry(
     next.maximized = maximized;
     if !maximized {
         if let Ok(pos) = window.outer_position() {
-            next.x = Some(pos.x);
-            next.y = Some(pos.y);
+            if pos.x > -30000 && pos.y > -30000 {
+                next.x = Some(pos.x);
+                next.y = Some(pos.y);
+            }
         }
-        let size = window.inner_size();
-        next.width = Some(size.width);
-        next.height = Some(size.height);
+        let logical = window
+            .inner_size()
+            .to_logical::<u32>(safe_scale_factor(window.scale_factor()));
+        if logical.width >= MIN_WINDOW_WIDTH && logical.height >= MIN_WINDOW_HEIGHT {
+            next.width = Some(logical.width);
+            next.height = Some(logical.height);
+        }
     }
     next.clamp();
     writer.schedule(move |c| c.window = next);
@@ -232,9 +284,11 @@ fn main() {
     if !new_window {
         let ipc_proxy = proxy.clone();
         single_instance::start_listener(&META, pipe_name, move |_path| {
-            let _ = ipc_proxy.send_event(AppEvent::SystemThemeChanged);
+            let _ = ipc_proxy.send_event(AppEvent::FocusWindow);
         });
     }
+
+    clamp_config_window_to_monitors(&event_loop, &mut cfg.window);
 
     let window = build_zero_flash_window(
         &event_loop,
@@ -386,6 +440,27 @@ fn main() {
                 }
             }
             Event::WindowEvent { event, .. } => match event {
+                WindowEvent::Resized(phys_size) => {
+                    if !window.is_maximized() && !window.is_minimized() {
+                        let logical =
+                            phys_size.to_logical::<u32>(safe_scale_factor(window.scale_factor()));
+                        if logical.width >= MIN_WINDOW_WIDTH && logical.height >= MIN_WINDOW_HEIGHT
+                        {
+                            cfg.window.width = Some(logical.width);
+                            cfg.window.height = Some(logical.height);
+                        }
+                    }
+                }
+                WindowEvent::Moved(pos) => {
+                    if !window.is_maximized()
+                        && !window.is_minimized()
+                        && pos.x > -30000
+                        && pos.y > -30000
+                    {
+                        cfg.window.x = Some(pos.x);
+                        cfg.window.y = Some(pos.y);
+                    }
+                }
                 WindowEvent::CloseRequested => {
                     save_window_geometry(&window, &cfg.window, &cfg_writer);
                     *control_flow = ControlFlow::Exit;
@@ -400,9 +475,13 @@ fn main() {
                     return;
                 };
                 match app_event {
+                    AppEvent::FocusWindow => {
+                        window.set_minimized(false);
+                        window.set_focus();
+                    }
                     AppEvent::SystemThemeChanged => {
                         let sys_dark = windows_assoc::is_system_dark_mode();
-                        let _ = apply_window_appearance(
+                        let bg_rgb = apply_window_appearance(
                             hwnd,
                             &META,
                             cfg.theme_mode,
@@ -411,6 +490,13 @@ fn main() {
                             cfg.match_titlebar_color,
                             cfg.mica_backdrop,
                         );
+                        let _ = wv.set_background_color((bg_rgb.0, bg_rgb.1, bg_rgb.2, 255));
+                        #[cfg(target_os = "windows")]
+                        {
+                            use wry::WebViewExtWindows;
+                            let _ =
+                                wv.set_theme(cael_shell::appearance::to_wry_theme(cfg.theme_mode));
+                        }
                         let css = render_theme_style_payload(
                             &META,
                             &cfg.color_theme,
@@ -447,6 +533,7 @@ fn main() {
                             };
                             let next = cfg.theme_mode;
                             cfg_writer.schedule(move |c| c.theme_mode = next);
+                            push_msg(wv, &ServerMessage::ConfigUpdated { config: &cfg });
                             let _ = proxy.send_event(AppEvent::SystemThemeChanged);
                         }
                         IpcRequest::ToggleAlwaysOnTop => {
@@ -1459,4 +1546,48 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_safe_scale_factor_guards_invalid_values() {
+        assert_eq!(safe_scale_factor(0.0), 1.0);
+        assert_eq!(safe_scale_factor(-1.5), 1.0);
+        assert_eq!(safe_scale_factor(f64::NAN), 1.0);
+        assert_eq!(safe_scale_factor(f64::INFINITY), 1.0);
+        assert_eq!(safe_scale_factor(1.5), 1.5);
+    }
+
+    #[test]
+    fn test_clamp_geometry_to_monitor_handles_oversized_and_edge_inputs() {
+        let mut geom = WindowGeometry {
+            width: Some(3840),
+            height: Some(2160),
+            x: Some(10),
+            y: Some(20),
+            maximized: false,
+        };
+        clamp_geometry_to_monitor(&mut geom, 1280, 720);
+        assert_eq!(geom.width, Some(1280));
+        assert_eq!(geom.height, Some(720));
+
+        let mut tiny = WindowGeometry {
+            width: Some(100),
+            height: Some(100),
+            x: None,
+            y: None,
+            maximized: false,
+        };
+        clamp_geometry_to_monitor(&mut tiny, 320, 240);
+        assert_eq!(tiny.width, Some(MIN_WINDOW_WIDTH));
+        assert_eq!(tiny.height, Some(MIN_WINDOW_HEIGHT));
+
+        let mut none_geom = WindowGeometry::default();
+        clamp_geometry_to_monitor(&mut none_geom, 1920, 1080);
+        assert_eq!(none_geom.width, None);
+        assert_eq!(none_geom.height, None);
+    }
 }

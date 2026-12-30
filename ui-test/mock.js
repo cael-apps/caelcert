@@ -339,9 +339,7 @@
               valid: true,
               signer: null,
               trusted_comment: "timestamp:1770197043\tfile:test\thashed",
-              checks: [
-                { name: "minisign_signature", passed: true, detail: "Signature verified." },
-              ],
+              checks: [{ name: "minisign_signature", passed: true, detail: "Signature verified." }],
               error: null,
             },
           });

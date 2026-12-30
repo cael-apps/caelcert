@@ -156,6 +156,23 @@ def run_suite(shell_dir: Path) -> int:
             page.click("#btn-zoom-reset")
             sess.wait_js(page, "() => window.__MOCK.config.zoom_percent === 100")
 
+            assert "System" in page.locator("#btn-theme").inner_text()
+            page.click("#btn-theme")
+            sess.wait_js(
+                page,
+                "() => (document.getElementById('btn-theme')?.innerText || '').includes('Light')",
+            )
+            page.click("#btn-theme")
+            sess.wait_js(
+                page,
+                "() => (document.getElementById('btn-theme')?.innerText || '').includes('Dark')",
+            )
+            page.click("#btn-theme")
+            sess.wait_js(
+                page,
+                "() => (document.getElementById('btn-theme')?.innerText || '').includes('System')",
+            )
+
             page.click("#btn-pin")
             sess.wait_js(
                 page,

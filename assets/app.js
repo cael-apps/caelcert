@@ -49,7 +49,9 @@
     activeThemeActionsApi: null,
     activeFontPrefsApi: null,
     updateResult: null,
-    activeTab: TOOLS.some((t) => t.id === boot.config?.active_tab) ? boot.config.active_tab : "certs",
+    activeTab: TOOLS.some((t) => t.id === boot.config?.active_tab)
+      ? boot.config.active_tab
+      : "certs",
     findQuery: "",
     errors: {},
     certReport: null,
@@ -71,6 +73,9 @@
     verifyScheme: "minisign",
     verifyReport: null,
     codecResult: null,
+    lastThemeMode: boot.config?.theme_mode || "system",
+    ramTimer: null,
+    lastRamText: "",
   };
 
   if (I18n && boot.i18n) {
@@ -213,7 +218,9 @@
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
           const nextIdx =
-            e.key === "ArrowDown" ? (idx + 1) % TOOLS.length : (idx - 1 + TOOLS.length) % TOOLS.length;
+            e.key === "ArrowDown"
+              ? (idx + 1) % TOOLS.length
+              : (idx - 1 + TOOLS.length) % TOOLS.length;
           const nextTool = TOOLS[nextIdx];
           selectTab(nextTool.id);
           document.getElementById(`tab-${nextTool.id}`)?.focus();
@@ -336,15 +343,11 @@
       el(
         "h2",
         "card-title",
-        tStr(
-          "caelcert.certs.report_title",
-          "Report — {format} ({certs} cert(s), {csrs} CSR(s))",
-          {
-            format: rep.format,
-            certs: rep.certificates.length,
-            csrs: rep.csrs.length,
-          },
-        ),
+        tStr("caelcert.certs.report_title", "Report — {format} ({certs} cert(s), {csrs} CSR(s))", {
+          format: rep.format,
+          certs: rep.certificates.length,
+          csrs: rep.csrs.length,
+        }),
       ),
     );
     if (rep.warnings && rep.warnings.length > 0) {
@@ -374,7 +377,10 @@
 
     rep.certificates.forEach((c) => {
       const cc = el("section", "card");
-      cc.setAttribute("data-filter-text", `${c.subject} ${c.issuer} ${c.sans.join(" ")} ${c.sha256_fingerprint}`);
+      cc.setAttribute(
+        "data-filter-text",
+        `${c.subject} ${c.issuer} ${c.sans.join(" ")} ${c.sha256_fingerprint}`,
+      );
       cc.appendChild(
         el(
           "h3",
@@ -439,7 +445,11 @@
     rep.csrs.forEach((csr) => {
       const cc = el("section", "card");
       cc.appendChild(
-        el("h3", "card-title", tStr("caelcert.certs.csr_title", "CSR — {subject}", { subject: csr.subject })),
+        el(
+          "h3",
+          "card-title",
+          tStr("caelcert.certs.csr_title", "CSR — {subject}", { subject: csr.subject }),
+        ),
       );
       const qLabel =
         csr.quantum_status === "post_quantum"
@@ -461,7 +471,12 @@
           : tStr("caelcert.common.invalid", "INVALID"),
       );
       if (csr.sans.length) {
-        addKv(dl, tStr("caelcert.certs.requested_sans", "Requested SANs"), csr.sans.join(", "), true);
+        addKv(
+          dl,
+          tStr("caelcert.certs.requested_sans", "Requested SANs"),
+          csr.sans.join(", "),
+          true,
+        );
       }
       cc.appendChild(dl);
       if (csr.warnings.length > 0) {
@@ -528,11 +543,18 @@
       makeBtn(tStr("caelcert.jwt.verify_btn", "Verify with Allowlist"), "btn-primary", () => {
         clearError("jwt");
         const allowed = algChecks.filter((c) => c.checked).map((c) => c.value);
-        postIpc({ action: "verify_jwt", token: tokenTa.value, key: keyTa.value, allowed_algs: allowed });
+        postIpc({
+          action: "verify_jwt",
+          token: tokenTa.value,
+          key: keyTa.value,
+          allowed_algs: allowed,
+        });
       }),
     );
     card.appendChild(makeField(tStr("caelcert.jwt.token_label", "JWT Token"), tokenTa));
-    card.appendChild(makeField(tStr("caelcert.jwt.key_label", "Trusted Verification Key / Secret"), keyTa));
+    card.appendChild(
+      makeField(tStr("caelcert.jwt.key_label", "Trusted Verification Key / Secret"), keyTa),
+    );
     card.appendChild(
       makeField(
         tStr("caelcert.jwt.algs_label", "Explicit Algorithm Allowlist (none is never permitted)"),
@@ -554,7 +576,9 @@
     }
     if (r.warnings && r.warnings.length > 0) {
       const wc = el("section", "card");
-      wc.appendChild(el("h3", "card-title", tStr("caelcert.jwt.warnings_title", "Security & Timing Warnings")));
+      wc.appendChild(
+        el("h3", "card-title", tStr("caelcert.jwt.warnings_title", "Security & Timing Warnings")),
+      );
       const ul = el("ul", "warn-list");
       r.warnings.forEach((w) => {
         ul.appendChild(el("li", "", w));
@@ -630,7 +654,10 @@
     });
     const algSel = el("select", "field-select");
     algSel.id = "ca-alg";
-    [["ecdsa_p256", "ECDSA P-256"], ["ed25519", "Ed25519"]].forEach(([v, l]) => {
+    [
+      ["ecdsa_p256", "ECDSA P-256"],
+      ["ed25519", "Ed25519"],
+    ].forEach(([v, l]) => {
       const o = el("option", "", l);
       o.value = v;
       algSel.appendChild(o);
@@ -642,7 +669,12 @@
       tStr("caelcert.local_ca.org_default", "CaelCert Local Dev"),
       tStr("caelcert.local_ca.org_default", "CaelCert Local Dev"),
     );
-    const sans = makeInput("ca-sans", "text", "localhost, 127.0.0.1, *.example.test", "localhost, 127.0.0.1");
+    const sans = makeInput(
+      "ca-sans",
+      "text",
+      "localhost, 127.0.0.1, *.example.test",
+      "localhost, 127.0.0.1",
+    );
     const caDays = makeInput("ca-days", "number", "365", "365");
     const leafDays = makeInput("ca-leaf-days", "number", "90", "90");
 
@@ -652,9 +684,13 @@
     grid.appendChild(makeField(tStr("caelcert.local_ca.cn", "Common Name (CN)"), cn));
     grid.appendChild(makeField(tStr("caelcert.local_ca.org", "Organization"), org));
     grid.appendChild(makeField(tStr("caelcert.local_ca.ca_days", "CA Validity (days)"), caDays));
-    grid.appendChild(makeField(tStr("caelcert.local_ca.leaf_days", "Leaf Validity (days)"), leafDays));
+    grid.appendChild(
+      makeField(tStr("caelcert.local_ca.leaf_days", "Leaf Validity (days)"), leafDays),
+    );
     card.appendChild(grid);
-    card.appendChild(makeField(tStr("caelcert.local_ca.sans", "SANs (comma-separated DNS or IP)"), sans));
+    card.appendChild(
+      makeField(tStr("caelcert.local_ca.sans", "SANs (comma-separated DNS or IP)"), sans),
+    );
 
     const actions = el("div", "row-wrap");
     actions.appendChild(
@@ -666,7 +702,10 @@
             mode: modeSel.value,
             common_name: cn.value,
             organization: org.value,
-            sans: sans.value.split(",").map((s) => s.trim()).filter(Boolean),
+            sans: sans.value
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
             ca_days: Math.max(1, Number(caDays.value) || 365),
             leaf_days: Math.max(1, Number(leafDays.value) || 90),
             key_alg: algSel.value,
@@ -675,10 +714,14 @@
       }),
     );
     actions.appendChild(
-      makeBtn(tStr("caelcert.local_ca.export", "Export Certs & Keys to Folder…"), "btn-secondary", () => {
-        clearError("local_ca");
-        postIpc({ action: "export_local_ca" });
-      }),
+      makeBtn(
+        tStr("caelcert.local_ca.export", "Export Certs & Keys to Folder…"),
+        "btn-secondary",
+        () => {
+          clearError("local_ca");
+          postIpc({ action: "export_local_ca" });
+        },
+      ),
     );
     card.appendChild(actions);
     root.appendChild(card);
@@ -710,15 +753,49 @@
     );
     out.appendChild(el("pre", "code-block", b.fullchain_pem || b.ca_cert_pem));
     out.appendChild(
-      el("h3", "card-title", tStr("caelcert.local_ca.instructions", "Manual OS Trust-Store Instructions")),
+      el(
+        "h3",
+        "card-title",
+        tStr("caelcert.local_ca.instructions", "Manual OS Trust-Store Instructions"),
+      ),
     );
     const dl = el("dl", "kv-list");
-    addKv(dl, tStr("caelcert.local_ca.win_install", "Windows Install"), b.instructions.windows_install, true);
-    addKv(dl, tStr("caelcert.local_ca.win_remove", "Windows Remove"), b.instructions.windows_uninstall, true);
-    addKv(dl, tStr("caelcert.local_ca.linux_install", "Linux (Debian)"), b.instructions.linux_debian_install, true);
-    addKv(dl, tStr("caelcert.local_ca.linux_remove", "Linux Remove"), b.instructions.linux_debian_uninstall, true);
-    addKv(dl, tStr("caelcert.local_ca.macos_install", "macOS Install"), b.instructions.macos_install, true);
-    addKv(dl, tStr("caelcert.local_ca.macos_remove", "macOS Remove"), b.instructions.macos_uninstall, true);
+    addKv(
+      dl,
+      tStr("caelcert.local_ca.win_install", "Windows Install"),
+      b.instructions.windows_install,
+      true,
+    );
+    addKv(
+      dl,
+      tStr("caelcert.local_ca.win_remove", "Windows Remove"),
+      b.instructions.windows_uninstall,
+      true,
+    );
+    addKv(
+      dl,
+      tStr("caelcert.local_ca.linux_install", "Linux (Debian)"),
+      b.instructions.linux_debian_install,
+      true,
+    );
+    addKv(
+      dl,
+      tStr("caelcert.local_ca.linux_remove", "Linux Remove"),
+      b.instructions.linux_debian_uninstall,
+      true,
+    );
+    addKv(
+      dl,
+      tStr("caelcert.local_ca.macos_install", "macOS Install"),
+      b.instructions.macos_install,
+      true,
+    );
+    addKv(
+      dl,
+      tStr("caelcert.local_ca.macos_remove", "macOS Remove"),
+      b.instructions.macos_uninstall,
+      true,
+    );
     out.appendChild(dl);
     root.appendChild(out);
   }
@@ -738,14 +815,18 @@
 
     const card = el("section", "card");
     const actions = el("div", "row-wrap");
-    actions.appendChild(makeBtn(tStr("caelcert.ssh.audit_default", "Audit ~/.ssh/config"), "btn-primary", () => {
-      clearError("ssh");
-      postIpc({ action: "audit_default_ssh" });
-    }));
-    actions.appendChild(makeBtn(tStr("caelcert.ssh.open_file", "Open Config File…"), "btn-secondary", () => {
-      clearError("ssh");
-      postIpc({ action: "audit_ssh_file" });
-    }));
+    actions.appendChild(
+      makeBtn(tStr("caelcert.ssh.audit_default", "Audit ~/.ssh/config"), "btn-primary", () => {
+        clearError("ssh");
+        postIpc({ action: "audit_default_ssh" });
+      }),
+    );
+    actions.appendChild(
+      makeBtn(tStr("caelcert.ssh.open_file", "Open Config File…"), "btn-secondary", () => {
+        clearError("ssh");
+        postIpc({ action: "audit_ssh_file" });
+      }),
+    );
     card.appendChild(actions);
 
     const cfgTa = makeTextarea(
@@ -755,15 +836,20 @@
     );
     const pubTa = makeTextarea(
       "ssh-pub-text",
-      tStr("caelcert.ssh.pubkey_placeholder", "Or paste OpenSSH public key line(s) (ssh-ed25519 …)"),
+      tStr(
+        "caelcert.ssh.pubkey_placeholder",
+        "Or paste OpenSSH public key line(s) (ssh-ed25519 …)",
+      ),
       false,
     );
     card.appendChild(makeField(tStr("caelcert.ssh.config_label", "SSH Config Text"), cfgTa));
     card.appendChild(makeField(tStr("caelcert.ssh.pubkey_label", "Public Key(s)"), pubTa));
-    card.appendChild(makeBtn(tStr("caelcert.ssh.audit_text", "Audit Pasted Text"), "btn-secondary", () => {
-      clearError("ssh");
-      postIpc({ action: "audit_ssh_text", config_text: cfgTa.value, pubkeys_text: pubTa.value });
-    }));
+    card.appendChild(
+      makeBtn(tStr("caelcert.ssh.audit_text", "Audit Pasted Text"), "btn-secondary", () => {
+        clearError("ssh");
+        postIpc({ action: "audit_ssh_text", config_text: cfgTa.value, pubkeys_text: pubTa.value });
+      }),
+    );
     root.appendChild(card);
 
     const r = state.sshReport;
@@ -829,9 +915,18 @@
       const tbody = el("tbody");
       r.hosts.forEach((h) => {
         const tr = el("tr");
-        tr.setAttribute("data-filter-text", `${h.patterns.join(" ")} ${h.hostname || ""} ${h.user || ""}`);
+        tr.setAttribute(
+          "data-filter-text",
+          `${h.patterns.join(" ")} ${h.hostname || ""} ${h.user || ""}`,
+        );
         tr.appendChild(el("td", "mono", h.patterns.join(" ")));
-        tr.appendChild(el("td", "mono", `${h.user ? `${h.user}@` : ""}${h.hostname || ""}${h.port ? `:${h.port}` : ""}`));
+        tr.appendChild(
+          el(
+            "td",
+            "mono",
+            `${h.user ? `${h.user}@` : ""}${h.hostname || ""}${h.port ? `:${h.port}` : ""}`,
+          ),
+        );
         tr.appendChild(el("td", "mono", h.identity_files.join(", ") || "—"));
         tr.appendChild(el("td", "", h.warnings.join(" | ") || tStr("caelcert.common.ok", "OK")));
         tbody.appendChild(tr);
@@ -847,7 +942,9 @@
         el(
           "h3",
           "card-title",
-          tStr("caelcert.ssh.pubkeys_title", "Public Keys ({count})", { count: r.public_keys.length }),
+          tStr("caelcert.ssh.pubkeys_title", "Public Keys ({count})", {
+            count: r.public_keys.length,
+          }),
         ),
       );
       const tbl = el("table", "data-table");
@@ -866,7 +963,10 @@
       const tbody = el("tbody");
       r.public_keys.forEach((k) => {
         const tr = el("tr");
-        tr.setAttribute("data-filter-text", `${k.source} ${k.algorithm} ${k.fingerprint_sha256} ${k.comment}`);
+        tr.setAttribute(
+          "data-filter-text",
+          `${k.source} ${k.algorithm} ${k.fingerprint_sha256} ${k.comment}`,
+        );
         tr.appendChild(el("td", "mono", k.source));
         tr.appendChild(el("td", "mono", k.algorithm));
         tr.appendChild(el("td", "mono", k.fingerprint_sha256));
@@ -910,46 +1010,85 @@
     card.appendChild(grid);
 
     const actions = el("div", "row-wrap");
-    actions.appendChild(makeBtn(tStr("caelcert.vault.save_entry", "Save Entry"), "btn-primary", () => {
-      clearError("vault");
-      const p = profInput.value.trim() || "default";
-      state.vaultSelectedProfile = p;
-      postIpc({ action: "vault_set_entry", profile: p, key: keyInput.value.trim(), value: valInput.value });
-      valInput.value = "";
-    }));
-    actions.appendChild(makeBtn(tStr("caelcert.vault.import_file", "Import .env File…"), "btn-secondary", () => {
-      clearError("vault");
-      postIpc({ action: "vault_import_env_file", profile: profInput.value.trim() || "default" });
-    }));
-    actions.appendChild(makeBtn(tStr("caelcert.vault.refresh", "Refresh Vault"), "btn-secondary", () => {
-      clearError("vault");
-      postIpc({ action: "vault_list" });
-    }));
+    actions.appendChild(
+      makeBtn(tStr("caelcert.vault.save_entry", "Save Entry"), "btn-primary", () => {
+        clearError("vault");
+        const p = profInput.value.trim() || "default";
+        state.vaultSelectedProfile = p;
+        postIpc({
+          action: "vault_set_entry",
+          profile: p,
+          key: keyInput.value.trim(),
+          value: valInput.value,
+        });
+        valInput.value = "";
+      }),
+    );
+    actions.appendChild(
+      makeBtn(tStr("caelcert.vault.import_file", "Import .env File…"), "btn-secondary", () => {
+        clearError("vault");
+        postIpc({ action: "vault_import_env_file", profile: profInput.value.trim() || "default" });
+      }),
+    );
+    actions.appendChild(
+      makeBtn(tStr("caelcert.vault.refresh", "Refresh Vault"), "btn-secondary", () => {
+        clearError("vault");
+        postIpc({ action: "vault_list" });
+      }),
+    );
     card.appendChild(actions);
 
     const exTa = makeTextarea(
       "vault-example",
-      tStr("caelcert.vault.diff_placeholder", "Paste .env.example to diff keys (never exposes secret values)…"),
+      tStr(
+        "caelcert.vault.diff_placeholder",
+        "Paste .env.example to diff keys (never exposes secret values)…",
+      ),
       false,
     );
     card.appendChild(makeField(tStr("caelcert.vault.diff_label", "Diff vs .env.example"), exTa));
-    card.appendChild(makeBtn(tStr("caelcert.vault.compare", "Compare Keys"), "btn-secondary", () => {
-      clearError("vault");
-      postIpc({ action: "vault_diff_example", profile: profInput.value.trim() || "default", example_text: exTa.value });
-    }));
+    card.appendChild(
+      makeBtn(tStr("caelcert.vault.compare", "Compare Keys"), "btn-secondary", () => {
+        clearError("vault");
+        postIpc({
+          action: "vault_diff_example",
+          profile: profInput.value.trim() || "default",
+          example_text: exTa.value,
+        });
+      }),
+    );
     root.appendChild(card);
 
     if (state.vaultDiff) {
       const d = state.vaultDiff;
       const dc = el("section", "card");
       dc.appendChild(
-        el("h3", "card-title", tStr("caelcert.vault.diff_title", "Key Diff — {profile}", { profile: d.profile })),
+        el(
+          "h3",
+          "card-title",
+          tStr("caelcert.vault.diff_title", "Key Diff — {profile}", { profile: d.profile }),
+        ),
       );
       const noneTxt = tStr("caelcert.common.none", "None");
       const dl = el("dl", "kv-list");
-      addKv(dl, tStr("caelcert.vault.diff_missing", "Missing in Vault"), d.missing_in_profile.join(", ") || noneTxt, true);
-      addKv(dl, tStr("caelcert.vault.diff_extra", "Extra in Vault"), d.extra_in_profile.join(", ") || noneTxt, true);
-      addKv(dl, tStr("caelcert.vault.diff_matched", "Matched"), d.present_in_both.join(", ") || noneTxt, true);
+      addKv(
+        dl,
+        tStr("caelcert.vault.diff_missing", "Missing in Vault"),
+        d.missing_in_profile.join(", ") || noneTxt,
+        true,
+      );
+      addKv(
+        dl,
+        tStr("caelcert.vault.diff_extra", "Extra in Vault"),
+        d.extra_in_profile.join(", ") || noneTxt,
+        true,
+      );
+      addKv(
+        dl,
+        tStr("caelcert.vault.diff_matched", "Matched"),
+        d.present_in_both.join(", ") || noneTxt,
+        true,
+      );
       dc.appendChild(dl);
       root.appendChild(dc);
     }
@@ -967,9 +1106,15 @@
           }),
         ),
       );
-      hdr.appendChild(makeBtn(tStr("caelcert.vault.delete_profile", "Delete Profile"), "btn-danger btn-compact", () => {
-        postIpc({ action: "vault_delete_profile", profile: p.name });
-      }));
+      hdr.appendChild(
+        makeBtn(
+          tStr("caelcert.vault.delete_profile", "Delete Profile"),
+          "btn-danger btn-compact",
+          () => {
+            postIpc({ action: "vault_delete_profile", profile: p.name });
+          },
+        ),
+      );
       pc.appendChild(hdr);
       const tbl = el("table", "data-table");
       const tbody = el("tbody");
@@ -978,7 +1123,13 @@
         const tr = el("tr");
         tr.setAttribute("data-filter-text", `${p.name} ${k}`);
         tr.appendChild(el("td", "mono", k));
-        tr.appendChild(el("td", "mono", state.vaultRevealed[rk] !== undefined ? state.vaultRevealed[rk] : "••••••••"));
+        tr.appendChild(
+          el(
+            "td",
+            "mono",
+            state.vaultRevealed[rk] !== undefined ? state.vaultRevealed[rk] : "••••••••",
+          ),
+        );
         const act = el("td", "row-wrap");
         act.appendChild(
           makeBtn(
@@ -996,13 +1147,17 @@
             },
           ),
         );
-        act.appendChild(makeBtn(tStr("caelcert.common.copy", "Copy"), "btn-secondary btn-compact", () => {
-          postIpc({ action: "vault_copy_entry", profile: p.name, key: k });
-        }));
-        act.appendChild(makeBtn(tStr("caelcert.common.delete", "Delete"), "btn-danger btn-compact", () => {
-          delete state.vaultRevealed[rk];
-          postIpc({ action: "vault_delete_entry", profile: p.name, key: k });
-        }));
+        act.appendChild(
+          makeBtn(tStr("caelcert.common.copy", "Copy"), "btn-secondary btn-compact", () => {
+            postIpc({ action: "vault_copy_entry", profile: p.name, key: k });
+          }),
+        );
+        act.appendChild(
+          makeBtn(tStr("caelcert.common.delete", "Delete"), "btn-danger btn-compact", () => {
+            delete state.vaultRevealed[rk];
+            postIpc({ action: "vault_delete_entry", profile: p.name, key: k });
+          }),
+        );
         tr.appendChild(act);
         tbody.appendChild(tr);
       });
@@ -1029,7 +1184,10 @@
     const idInput = makeInput(
       "sops-identity",
       "password",
-      tStr("caelcert.sops.identity_placeholder", "AGE-SECRET-KEY-PQ-1... or AGE-SECRET-KEY-1... (never stored)"),
+      tStr(
+        "caelcert.sops.identity_placeholder",
+        "AGE-SECRET-KEY-PQ-1... or AGE-SECRET-KEY-1... (never stored)",
+      ),
     );
     const recInput = makeInput(
       "sops-recipient",
@@ -1038,39 +1196,67 @@
     );
     const fmtSel = el("select", "field-select");
     fmtSel.id = "sops-format";
-    [["yaml", "YAML"], ["json", "JSON"], ["env", "ENV"], ["ini", "INI"]].forEach(([v, l]) => {
+    [
+      ["yaml", "YAML"],
+      ["json", "JSON"],
+      ["env", "ENV"],
+      ["ini", "INI"],
+    ].forEach(([v, l]) => {
       const o = el("option", "", l);
       o.value = v;
       fmtSel.appendChild(o);
     });
     const grid = el("div", "grid-2");
-    grid.appendChild(makeField(tStr("caelcert.sops.identity_label", "age Identity Key (masked)"), idInput));
+    grid.appendChild(
+      makeField(tStr("caelcert.sops.identity_label", "age Identity Key (masked)"), idInput),
+    );
     grid.appendChild(makeField(tStr("caelcert.sops.format", "Format"), fmtSel));
     card.appendChild(grid);
-    card.appendChild(makeField(tStr("caelcert.sops.recipient_label", "Recipient(s) (for New File)"), recInput));
+    card.appendChild(
+      makeField(tStr("caelcert.sops.recipient_label", "Recipient(s) (for New File)"), recInput),
+    );
 
     const actions = el("div", "row-wrap");
-    actions.appendChild(makeBtn(tStr("caelcert.sops.open_file", "Open SOPS File…"), "btn-primary", () => {
-      clearError("sops");
-      postIpc({ action: "sops_open_file", identity: idInput.value });
-      idInput.value = "";
-    }));
-    actions.appendChild(makeBtn(tStr("caelcert.sops.new_doc", "New SOPS Document"), "btn-secondary", () => {
-      clearError("sops");
-      postIpc({
-        action: "sops_create_new",
-        format: fmtSel.value,
-        recipients: recInput.value.split(",").map((s) => s.trim()).filter(Boolean),
-        entries: [],
-      });
-    }));
+    actions.appendChild(
+      makeBtn(tStr("caelcert.sops.open_file", "Open SOPS File…"), "btn-primary", () => {
+        clearError("sops");
+        postIpc({ action: "sops_open_file", identity: idInput.value });
+        idInput.value = "";
+      }),
+    );
+    actions.appendChild(
+      makeBtn(tStr("caelcert.sops.new_doc", "New SOPS Document"), "btn-secondary", () => {
+        clearError("sops");
+        postIpc({
+          action: "sops_create_new",
+          format: fmtSel.value,
+          recipients: recInput.value
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+          entries: [],
+        });
+      }),
+    );
     if (state.sops) {
-      actions.appendChild(makeBtn(tStr("caelcert.sops.preview_btn", "Render Encrypted Preview"), "btn-secondary", () => {
-        postIpc({ action: "sops_render_preview" });
-      }));
-      actions.appendChild(makeBtn(tStr("caelcert.sops.save_btn", "Save Re-Encrypted Atomically…"), "btn-primary", () => {
-        postIpc({ action: "sops_save_file" });
-      }));
+      actions.appendChild(
+        makeBtn(
+          tStr("caelcert.sops.preview_btn", "Render Encrypted Preview"),
+          "btn-secondary",
+          () => {
+            postIpc({ action: "sops_render_preview" });
+          },
+        ),
+      );
+      actions.appendChild(
+        makeBtn(
+          tStr("caelcert.sops.save_btn", "Save Re-Encrypted Atomically…"),
+          "btn-primary",
+          () => {
+            postIpc({ action: "sops_save_file" });
+          },
+        ),
+      );
     }
     card.appendChild(actions);
     root.appendChild(card);
@@ -1096,22 +1282,28 @@
     );
     const addGrid = el("div", "grid-2");
     const newPath = makeInput("sops-new-path", "text", "db.password");
-    const newVal = makeInput("sops-new-val", "password", tStr("caelcert.vault.value_placeholder", "secret value"));
+    const newVal = makeInput(
+      "sops-new-val",
+      "password",
+      tStr("caelcert.vault.value_placeholder", "secret value"),
+    );
     addGrid.appendChild(makeField(tStr("caelcert.sops.key_path", "Key Path"), newPath));
     addGrid.appendChild(makeField(tStr("caelcert.vault.value", "Value (masked)"), newVal));
     sc.appendChild(addGrid);
-    sc.appendChild(makeBtn(tStr("caelcert.sops.add_entry", "Add / Set Entry"), "btn-secondary", () => {
-      if (!newPath.value.trim()) return;
-      postIpc({
-        action: "sops_update_entry",
-        index: state.sops.entries.length,
-        path: newPath.value.trim(),
-        value: newVal.value,
-        encrypted: !newPath.value.trim().endsWith("_unencrypted"),
-      });
-      newPath.value = "";
-      newVal.value = "";
-    }));
+    sc.appendChild(
+      makeBtn(tStr("caelcert.sops.add_entry", "Add / Set Entry"), "btn-secondary", () => {
+        if (!newPath.value.trim()) return;
+        postIpc({
+          action: "sops_update_entry",
+          index: state.sops.entries.length,
+          path: newPath.value.trim(),
+          value: newVal.value,
+          encrypted: !newPath.value.trim().endsWith("_unencrypted"),
+        });
+        newPath.value = "";
+        newVal.value = "";
+      }),
+    );
 
     const tbl = el("table", "data-table");
     const tbody = el("tbody");
@@ -1120,7 +1312,13 @@
       tr.setAttribute("data-filter-text", entry.path);
       tr.appendChild(el("td", "mono", entry.path));
       tr.appendChild(el("td", "", entry.encrypted ? "ENC" : "plain"));
-      tr.appendChild(el("td", "mono", state.sopsRevealed[idx] !== undefined ? state.sopsRevealed[idx] : entry.preview));
+      tr.appendChild(
+        el(
+          "td",
+          "mono",
+          state.sopsRevealed[idx] !== undefined ? state.sopsRevealed[idx] : entry.preview,
+        ),
+      );
       const act = el("td", "row-wrap");
       if (entry.encrypted) {
         act.appendChild(
@@ -1140,13 +1338,17 @@
           ),
         );
       }
-      act.appendChild(makeBtn(tStr("caelcert.common.copy", "Copy"), "btn-secondary btn-compact", () => {
-        postIpc({ action: "sops_copy_entry", index: idx });
-      }));
-      act.appendChild(makeBtn(tStr("caelcert.common.delete", "Delete"), "btn-danger btn-compact", () => {
-        delete state.sopsRevealed[idx];
-        postIpc({ action: "sops_delete_entry", index: idx });
-      }));
+      act.appendChild(
+        makeBtn(tStr("caelcert.common.copy", "Copy"), "btn-secondary btn-compact", () => {
+          postIpc({ action: "sops_copy_entry", index: idx });
+        }),
+      );
+      act.appendChild(
+        makeBtn(tStr("caelcert.common.delete", "Delete"), "btn-danger btn-compact", () => {
+          delete state.sopsRevealed[idx];
+          postIpc({ action: "sops_delete_entry", index: idx });
+        }),
+      );
       tr.appendChild(act);
       tbody.appendChild(tr);
     });
@@ -1156,7 +1358,9 @@
 
     if (state.sopsPreview) {
       const pc = el("section", "card");
-      pc.appendChild(el("h3", "card-title", tStr("caelcert.sops.preview_title", "Encrypted Output Preview")));
+      pc.appendChild(
+        el("h3", "card-title", tStr("caelcert.sops.preview_title", "Encrypted Output Preview")),
+      );
       pc.appendChild(el("pre", "code-block", state.sopsPreview));
       root.appendChild(pc);
     }
@@ -1178,16 +1382,24 @@
     const kpCard = el("section", "card");
     const kpBtns = el("div", "row-wrap");
     kpBtns.appendChild(
-      makeBtn(tStr("caelcert.age.gen_pq", "Generate PQ Keypair (age1pq1, X-Wing)"), "btn-primary", () => {
-        clearError("age");
-        postIpc({ action: "age_generate_pq_keypair" });
-      }),
+      makeBtn(
+        tStr("caelcert.age.gen_pq", "Generate PQ Keypair (age1pq1, X-Wing)"),
+        "btn-primary",
+        () => {
+          clearError("age");
+          postIpc({ action: "age_generate_pq_keypair" });
+        },
+      ),
     );
     kpBtns.appendChild(
-      makeBtn(tStr("caelcert.age.gen_classic", "Generate Classic Keypair (age1, X25519)"), "btn-secondary", () => {
-        clearError("age");
-        postIpc({ action: "age_generate_keypair" });
-      }),
+      makeBtn(
+        tStr("caelcert.age.gen_classic", "Generate Classic Keypair (age1, X25519)"),
+        "btn-secondary",
+        () => {
+          clearError("age");
+          postIpc({ action: "age_generate_keypair" });
+        },
+      ),
     );
     kpCard.appendChild(kpBtns);
     if (state.ageKeypair) {
@@ -1197,7 +1409,12 @@
           : tStr("caelcert.age.kind_classic", "Classic X25519");
       const dl = el("dl", "kv-list");
       addKv(dl, tStr("caelcert.age.kind_label", "Key Type"), kindLabel);
-      addKv(dl, tStr("caelcert.age.pub_label", "Public Recipient"), state.ageKeypair.public_key, true);
+      addKv(
+        dl,
+        tStr("caelcert.age.pub_label", "Public Recipient"),
+        state.ageKeypair.public_key,
+        true,
+      );
       addKv(
         dl,
         tStr("caelcert.age.sec_label", "Secret Identity"),
@@ -1206,9 +1423,17 @@
       );
       kpCard.appendChild(dl);
       kpCard.appendChild(
-        makeBtn(tStr("caelcert.age.copy_sec", "Copy Secret Key (auto-clear)"), "btn-secondary btn-compact", () => {
-          postIpc({ action: "copy_secret", secret: state.ageKeypair.secret_key, label: "age secret key" });
-        }),
+        makeBtn(
+          tStr("caelcert.age.copy_sec", "Copy Secret Key (auto-clear)"),
+          "btn-secondary btn-compact",
+          () => {
+            postIpc({
+              action: "copy_secret",
+              secret: state.ageKeypair.secret_key,
+              label: "age secret key",
+            });
+          },
+        ),
       );
     }
     root.appendChild(kpCard);
@@ -1216,7 +1441,10 @@
     const card = el("section", "card");
     const recTa = makeTextarea(
       "age-recipients",
-      tStr("caelcert.age.recipients_placeholder", "One recipient per line: age1pq1..., age1..., ssh-ed25519 ..., or ssh-rsa …"),
+      tStr(
+        "caelcert.age.recipients_placeholder",
+        "One recipient per line: age1pq1..., age1..., ssh-ed25519 ..., or ssh-rsa …",
+      ),
       false,
     );
     const idInput = makeInput(
@@ -1231,7 +1459,10 @@
     );
     const dataTa = makeTextarea(
       "age-data",
-      tStr("caelcert.age.data_placeholder", "Plaintext to encrypt OR armored age ciphertext to decrypt…"),
+      tStr(
+        "caelcert.age.data_placeholder",
+        "Plaintext to encrypt OR armored age ciphertext to decrypt…",
+      ),
       true,
     );
     const armorCb = document.createElement("input");
@@ -1239,50 +1470,77 @@
     armorCb.checked = true;
     const armorLbl = el("label", "alg-check");
     armorLbl.appendChild(armorCb);
-    armorLbl.appendChild(el("span", "", tStr("caelcert.age.armor_label", "ASCII Armor (text output)")));
+    armorLbl.appendChild(
+      el("span", "", tStr("caelcert.age.armor_label", "ASCII Armor (text output)")),
+    );
 
-    card.appendChild(makeField(tStr("caelcert.age.recipients_label", "Recipients (Encrypt)"), recTa));
+    card.appendChild(
+      makeField(tStr("caelcert.age.recipients_label", "Recipients (Encrypt)"), recTa),
+    );
     const grid = el("div", "grid-2");
-    grid.appendChild(makeField(tStr("caelcert.age.identity_label", "Identity Key (Decrypt)"), idInput));
-    grid.appendChild(makeField(tStr("caelcert.age.pass_label", "Passphrase (Encrypt/Decrypt)"), pwInput));
+    grid.appendChild(
+      makeField(tStr("caelcert.age.identity_label", "Identity Key (Decrypt)"), idInput),
+    );
+    grid.appendChild(
+      makeField(tStr("caelcert.age.pass_label", "Passphrase (Encrypt/Decrypt)"), pwInput),
+    );
     card.appendChild(grid);
     card.appendChild(armorLbl);
     card.appendChild(makeField(tStr("caelcert.age.data_label", "Text Scratchpad"), dataTa));
 
     const actions = el("div", "row-wrap");
-    actions.appendChild(makeBtn(tStr("caelcert.age.encrypt_text", "Encrypt Text"), "btn-primary", () => {
-      clearError("age");
-      postIpc({
-        action: "age_encrypt_text",
-        plaintext: dataTa.value,
-        recipients: recTa.value.split("\n").map((s) => s.trim()).filter(Boolean),
-        passphrase: pwInput.value,
-        armor: armorCb.checked,
-      });
-      pwInput.value = "";
-    }));
-    actions.appendChild(makeBtn(tStr("caelcert.age.decrypt_text", "Decrypt Text"), "btn-secondary", () => {
-      clearError("age");
-      postIpc({ action: "age_decrypt_text", ciphertext: dataTa.value, identity: idInput.value, passphrase: pwInput.value });
-      idInput.value = "";
-      pwInput.value = "";
-    }));
-    actions.appendChild(makeBtn(tStr("caelcert.age.encrypt_file", "Encrypt File…"), "btn-secondary", () => {
-      clearError("age");
-      postIpc({
-        action: "age_encrypt_file",
-        recipients: recTa.value.split("\n").map((s) => s.trim()).filter(Boolean),
-        passphrase: pwInput.value,
-        armor: armorCb.checked,
-      });
-      pwInput.value = "";
-    }));
-    actions.appendChild(makeBtn(tStr("caelcert.age.decrypt_file", "Decrypt File…"), "btn-secondary", () => {
-      clearError("age");
-      postIpc({ action: "age_decrypt_file", identity: idInput.value, passphrase: pwInput.value });
-      idInput.value = "";
-      pwInput.value = "";
-    }));
+    actions.appendChild(
+      makeBtn(tStr("caelcert.age.encrypt_text", "Encrypt Text"), "btn-primary", () => {
+        clearError("age");
+        postIpc({
+          action: "age_encrypt_text",
+          plaintext: dataTa.value,
+          recipients: recTa.value
+            .split("\n")
+            .map((s) => s.trim())
+            .filter(Boolean),
+          passphrase: pwInput.value,
+          armor: armorCb.checked,
+        });
+        pwInput.value = "";
+      }),
+    );
+    actions.appendChild(
+      makeBtn(tStr("caelcert.age.decrypt_text", "Decrypt Text"), "btn-secondary", () => {
+        clearError("age");
+        postIpc({
+          action: "age_decrypt_text",
+          ciphertext: dataTa.value,
+          identity: idInput.value,
+          passphrase: pwInput.value,
+        });
+        idInput.value = "";
+        pwInput.value = "";
+      }),
+    );
+    actions.appendChild(
+      makeBtn(tStr("caelcert.age.encrypt_file", "Encrypt File…"), "btn-secondary", () => {
+        clearError("age");
+        postIpc({
+          action: "age_encrypt_file",
+          recipients: recTa.value
+            .split("\n")
+            .map((s) => s.trim())
+            .filter(Boolean),
+          passphrase: pwInput.value,
+          armor: armorCb.checked,
+        });
+        pwInput.value = "";
+      }),
+    );
+    actions.appendChild(
+      makeBtn(tStr("caelcert.age.decrypt_file", "Decrypt File…"), "btn-secondary", () => {
+        clearError("age");
+        postIpc({ action: "age_decrypt_file", identity: idInput.value, passphrase: pwInput.value });
+        idInput.value = "";
+        pwInput.value = "";
+      }),
+    );
     card.appendChild(actions);
     root.appendChild(card);
 
@@ -1334,9 +1592,18 @@
     const schemeSel = el("select", "field-select");
     schemeSel.id = "verify-scheme";
     [
-      ["minisign", tStr("caelcert.verify.scheme_minisign", "Minisign (.minisig — Ed25519 / SLH-DSA-SHA2-128s)")],
+      [
+        "minisign",
+        tStr(
+          "caelcert.verify.scheme_minisign",
+          "Minisign (.minisig — Ed25519 / SLH-DSA-SHA2-128s)",
+        ),
+      ],
       ["sshsig", tStr("caelcert.verify.scheme_sshsig", "SSH Signature (ssh-keygen -Y)")],
-      ["sigstore", tStr("caelcert.verify.scheme_sigstore", "SLSA / Sigstore Bundle (.sigstore.json)")],
+      [
+        "sigstore",
+        tStr("caelcert.verify.scheme_sigstore", "SLSA / Sigstore Bundle (.sigstore.json)"),
+      ],
     ].forEach(([v, l]) => {
       const o = el("option", "", l);
       o.value = v;
@@ -1351,10 +1618,15 @@
 
     const artTa = makeTextarea(
       "verify-artifact",
-      tStr("caelcert.verify.artifact_placeholder", "Artifact text (or use 'Verify Local File…' below)…"),
+      tStr(
+        "caelcert.verify.artifact_placeholder",
+        "Artifact text (or use 'Verify Local File…' below)…",
+      ),
       false,
     );
-    card.appendChild(makeField(tStr("caelcert.verify.artifact_label", "Artifact Content (Text Mode)"), artTa));
+    card.appendChild(
+      makeField(tStr("caelcert.verify.artifact_label", "Artifact Content (Text Mode)"), artTa),
+    );
 
     if (state.verifyScheme === "minisign") {
       const pk = makeInput(
@@ -1370,14 +1642,29 @@
       card.appendChild(makeField(tStr("caelcert.verify.ms_pk", "Minisign Public Key"), pk));
       card.appendChild(makeField(tStr("caelcert.verify.ms_sig", "Minisign Signature"), sig));
       const actions = el("div", "row-wrap");
-      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_text", "Verify Text"), "btn-primary", () => {
-        clearError("verify");
-        postIpc({ action: "verify_minisign", artifact_text: artTa.value, use_file: false, pubkey: pk.value, signature: sig.value });
-      }));
-      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_file", "Verify Local File…"), "btn-secondary", () => {
-        clearError("verify");
-        postIpc({ action: "verify_minisign", use_file: true, pubkey: pk.value, signature: sig.value });
-      }));
+      actions.appendChild(
+        makeBtn(tStr("caelcert.verify.verify_text", "Verify Text"), "btn-primary", () => {
+          clearError("verify");
+          postIpc({
+            action: "verify_minisign",
+            artifact_text: artTa.value,
+            use_file: false,
+            pubkey: pk.value,
+            signature: sig.value,
+          });
+        }),
+      );
+      actions.appendChild(
+        makeBtn(tStr("caelcert.verify.verify_file", "Verify Local File…"), "btn-secondary", () => {
+          clearError("verify");
+          postIpc({
+            action: "verify_minisign",
+            use_file: true,
+            pubkey: pk.value,
+            signature: sig.value,
+          });
+        }),
+      );
       card.appendChild(actions);
     } else if (state.verifyScheme === "sshsig") {
       const pk = makeInput("verify-ssh-pk", "text", "ssh-ed25519 AAAA...");
@@ -1387,14 +1674,31 @@
       card.appendChild(makeField(tStr("caelcert.verify.ssh_ns", "Expected Namespace"), ns));
       card.appendChild(makeField(tStr("caelcert.verify.ssh_sig", "SSH Signature PEM"), sig));
       const actions = el("div", "row-wrap");
-      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_text", "Verify Text"), "btn-primary", () => {
-        clearError("verify");
-        postIpc({ action: "verify_sshsig", artifact_text: artTa.value, use_file: false, pubkey: pk.value, namespace: ns.value, signature_pem: sig.value });
-      }));
-      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_file", "Verify Local File…"), "btn-secondary", () => {
-        clearError("verify");
-        postIpc({ action: "verify_sshsig", use_file: true, pubkey: pk.value, namespace: ns.value, signature_pem: sig.value });
-      }));
+      actions.appendChild(
+        makeBtn(tStr("caelcert.verify.verify_text", "Verify Text"), "btn-primary", () => {
+          clearError("verify");
+          postIpc({
+            action: "verify_sshsig",
+            artifact_text: artTa.value,
+            use_file: false,
+            pubkey: pk.value,
+            namespace: ns.value,
+            signature_pem: sig.value,
+          });
+        }),
+      );
+      actions.appendChild(
+        makeBtn(tStr("caelcert.verify.verify_file", "Verify Local File…"), "btn-secondary", () => {
+          clearError("verify");
+          postIpc({
+            action: "verify_sshsig",
+            use_file: true,
+            pubkey: pk.value,
+            namespace: ns.value,
+            signature_pem: sig.value,
+          });
+        }),
+      );
       card.appendChild(actions);
     } else {
       const bundleTa = makeTextarea(
@@ -1407,17 +1711,36 @@
         tStr("caelcert.verify.sg_root_placeholder", "Paste local trusted_root.json…"),
         true,
       );
-      card.appendChild(makeField(tStr("caelcert.verify.sg_bundle", "Sigstore Bundle JSON"), bundleTa));
-      card.appendChild(makeField(tStr("caelcert.verify.sg_root", "Local trusted_root.json"), rootTa));
+      card.appendChild(
+        makeField(tStr("caelcert.verify.sg_bundle", "Sigstore Bundle JSON"), bundleTa),
+      );
+      card.appendChild(
+        makeField(tStr("caelcert.verify.sg_root", "Local trusted_root.json"), rootTa),
+      );
       const actions = el("div", "row-wrap");
-      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_text", "Verify Text"), "btn-primary", () => {
-        clearError("verify");
-        postIpc({ action: "verify_sigstore", artifact_text: artTa.value, use_file: false, bundle_json: bundleTa.value, trusted_root_json: rootTa.value });
-      }));
-      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_file", "Verify Local File…"), "btn-secondary", () => {
-        clearError("verify");
-        postIpc({ action: "verify_sigstore", use_file: true, bundle_json: bundleTa.value, trusted_root_json: rootTa.value });
-      }));
+      actions.appendChild(
+        makeBtn(tStr("caelcert.verify.verify_text", "Verify Text"), "btn-primary", () => {
+          clearError("verify");
+          postIpc({
+            action: "verify_sigstore",
+            artifact_text: artTa.value,
+            use_file: false,
+            bundle_json: bundleTa.value,
+            trusted_root_json: rootTa.value,
+          });
+        }),
+      );
+      actions.appendChild(
+        makeBtn(tStr("caelcert.verify.verify_file", "Verify Local File…"), "btn-secondary", () => {
+          clearError("verify");
+          postIpc({
+            action: "verify_sigstore",
+            use_file: true,
+            bundle_json: bundleTa.value,
+            trusted_root_json: rootTa.value,
+          });
+        }),
+      );
       card.appendChild(actions);
     }
     root.appendChild(card);
@@ -1452,7 +1775,11 @@
       const tr = el("tr");
       tr.appendChild(el("td", "mono", c.name));
       tr.appendChild(
-        el("td", "", c.passed ? tStr("caelcert.common.pass", "PASS") : tStr("caelcert.common.fail", "FAIL")),
+        el(
+          "td",
+          "",
+          c.passed ? tStr("caelcert.common.pass", "PASS") : tStr("caelcert.common.fail", "FAIL"),
+        ),
       );
       tr.appendChild(el("td", "", c.detail));
       tbody.appendChild(tr);
@@ -1501,10 +1828,12 @@
     );
     card.appendChild(makeField(tStr("caelcert.codecs.operation", "Operation"), opSel));
     card.appendChild(makeField(tStr("caelcert.codecs.input", "Input"), inputTa));
-    card.appendChild(makeBtn(tStr("caelcert.codecs.run", "Run"), "btn-primary", () => {
-      clearError("codecs");
-      postIpc({ action: "run_codec", operation: opSel.value, input: inputTa.value });
-    }));
+    card.appendChild(
+      makeBtn(tStr("caelcert.codecs.run", "Run"), "btn-primary", () => {
+        clearError("codecs");
+        postIpc({ action: "run_codec", operation: opSel.value, input: inputTa.value });
+      }),
+    );
     root.appendChild(card);
 
     const res = state.codecResult;
@@ -1516,7 +1845,9 @@
         "card-title",
         tStr("caelcert.codecs.output_title", "Output ({bytes} byte(s)){lossy}", {
           bytes: res.output_bytes,
-          lossy: res.lossy_utf8 ? tStr("caelcert.codecs.lossy_suffix", " — binary/lossy UTF-8") : "",
+          lossy: res.lossy_utf8
+            ? tStr("caelcert.codecs.lossy_suffix", " — binary/lossy UTF-8")
+            : "",
         }),
       ),
     );
@@ -1716,9 +2047,36 @@
     if (!bar || !UI) return;
     UI.renderStandardStatusBar(bar, {
       showMetrics: Boolean(state.config.show_ram_metrics),
-      metricsText: metricsText || "",
+      metricsText: metricsText !== undefined ? metricsText : state.lastRamText || "",
       defaultReady: true,
     });
+  }
+
+  function formatRamMetrics(metrics) {
+    if (!metrics || typeof metrics !== "object") return "";
+    const total = Number(metrics.total_bytes) || 0;
+    const app = Number(metrics.app_bytes) || 0;
+    const wv = Number(metrics.webview_bytes) || 0;
+    const toMb = (b) => `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    if (total > 0) {
+      return `RAM ${toMb(total)} (${toMb(app)} + ${toMb(wv)})`;
+    }
+    return "";
+  }
+
+  function syncRamTimer() {
+    const want = Boolean(state.config.show_ram_metrics) && !document.hidden;
+    if (want && state.ramTimer === null) {
+      postIpc({ action: "request_ram_metrics" });
+      state.ramTimer = window.setInterval(() => {
+        if (!document.hidden && state.config.show_ram_metrics) {
+          postIpc({ action: "request_ram_metrics" });
+        }
+      }, 3000);
+    } else if (!want && state.ramTimer !== null) {
+      window.clearInterval(state.ramTimer);
+      state.ramTimer = null;
+    }
   }
 
   function openPrefs(activeTab, preserveFocus) {
@@ -1731,10 +2089,16 @@
         render: (panel) => {
           panel.textContent = "";
           panel.appendChild(
-            el("h3", "prefs-section-title", tStr("caelcert.prefs.theme_contrast", "Theme & Contrast")),
+            el(
+              "h3",
+              "prefs-section-title",
+              tStr("caelcert.prefs.theme_contrast", "Theme & Contrast"),
+            ),
           );
           const modeRow = el("div", "prefs-row");
-          modeRow.appendChild(el("div", "prefs-row-label", tStr("caelcert.prefs.theme_mode", "Theme Mode")));
+          modeRow.appendChild(
+            el("div", "prefs-row-label", tStr("caelcert.prefs.theme_mode", "Theme Mode")),
+          );
           const seg = el("div", "seg-group three");
           ["system", "light", "dark"].forEach((mode) => {
             const btn = el("button", "seg-btn", themeModeLabel(mode));
@@ -1755,7 +2119,11 @@
           panel.appendChild(modeRow);
 
           const themeRow = el("div", "prefs-row");
-          const themeLabel = el("label", "prefs-row-label", tStr("common.prefs.theme.color_label", "Color Theme"));
+          const themeLabel = el(
+            "label",
+            "prefs-row-label",
+            tStr("common.prefs.theme.color_label", "Color Theme"),
+          );
           themeLabel.htmlFor = "pref-color-theme";
           themeRow.appendChild(themeLabel);
           const themeSel = document.createElement("select");
@@ -1779,7 +2147,8 @@
             accentLight: state.config.accent_light || "default",
             accentDark: state.config.accent_dark || "default",
             effectiveTheme: state.effectiveTheme,
-            onChange: (mode, value) => setPref(mode === "dark" ? "accent_dark" : "accent_light", value),
+            onChange: (mode, value) =>
+              setPref(mode === "dark" ? "accent_dark" : "accent_light", value),
           });
           panel.appendChild(state.activeAccentPrefsApi.element);
 
@@ -1797,11 +2166,51 @@
             if (desc) row.appendChild(el("div", "prefs-desc", desc));
             return row;
           };
-          panel.appendChild(makeCheck("pref-boost-contrast", "boost_contrast", tStr("caelcert.prefs.boost_contrast", "Boost UI Contrast"), tStr("caelcert.prefs.boost_contrast_desc", "Stronger borders and WCAG 2.1 AA accent highlights.")));
-          panel.appendChild(makeCheck("pref-backdrop-blur", "backdrop_blur", tStr("caelcert.prefs.backdrop_blur", "Modal Backdrop Blur"), tStr("caelcert.prefs.backdrop_blur_desc", "Blur background behind dialogs (uses extra GPU/CPU).")));
+          panel.appendChild(
+            makeCheck(
+              "pref-boost-contrast",
+              "boost_contrast",
+              tStr("caelcert.prefs.boost_contrast", "Boost UI Contrast"),
+              tStr(
+                "caelcert.prefs.boost_contrast_desc",
+                "Stronger borders and WCAG 2.1 AA accent highlights.",
+              ),
+            ),
+          );
+          panel.appendChild(
+            makeCheck(
+              "pref-backdrop-blur",
+              "backdrop_blur",
+              tStr("caelcert.prefs.backdrop_blur", "Modal Backdrop Blur"),
+              tStr(
+                "caelcert.prefs.backdrop_blur_desc",
+                "Blur background behind dialogs (uses extra GPU/CPU).",
+              ),
+            ),
+          );
           if (boot.is_windows) {
-            panel.appendChild(makeCheck("pref-match-titlebar", "match_titlebar_color", tStr("caelcert.prefs.match_titlebar", "Match Titlebar Color"), tStr("caelcert.prefs.match_titlebar_desc", "Tint the Windows caption bar to match the active theme.")));
-            panel.appendChild(makeCheck("pref-mica", "mica_backdrop", tStr("caelcert.prefs.mica_backdrop", "Mica Window Backdrop"), tStr("caelcert.prefs.mica_backdrop_desc", "Enable Windows 11 translucent Mica backdrop.")));
+            panel.appendChild(
+              makeCheck(
+                "pref-match-titlebar",
+                "match_titlebar_color",
+                tStr("caelcert.prefs.match_titlebar", "Match Titlebar Color"),
+                tStr(
+                  "caelcert.prefs.match_titlebar_desc",
+                  "Tint the Windows caption bar to match the active theme.",
+                ),
+              ),
+            );
+            panel.appendChild(
+              makeCheck(
+                "pref-mica",
+                "mica_backdrop",
+                tStr("caelcert.prefs.mica_backdrop", "Mica Window Backdrop"),
+                tStr(
+                  "caelcert.prefs.mica_backdrop_desc",
+                  "Enable Windows 11 translucent Mica backdrop.",
+                ),
+              ),
+            );
           }
 
           state.activeThemeActionsApi = UI.buildThemeActionsSection({
@@ -1845,11 +2254,26 @@
         label: tStr("caelcert.prefs.security", "Security"),
         render: (panel) => {
           panel.textContent = "";
-          panel.appendChild(el("h3", "prefs-section-title", tStr("caelcert.prefs.clipboard_hygiene", "Clipboard Hygiene")));
+          panel.appendChild(
+            el(
+              "h3",
+              "prefs-section-title",
+              tStr("caelcert.prefs.clipboard_hygiene", "Clipboard Hygiene"),
+            ),
+          );
           const row = el("div", "prefs-row");
-          const lbl = el("label", "prefs-row-label", tStr("caelcert.prefs.clipboard_secs", "Auto-Clear Secret Clipboard (seconds)"));
+          const lbl = el(
+            "label",
+            "prefs-row-label",
+            tStr("caelcert.prefs.clipboard_secs", "Auto-Clear Secret Clipboard (seconds)"),
+          );
           lbl.htmlFor = "pref-clip-secs";
-          const inp = makeInput("pref-clip-secs", "number", "30", state.config.clipboard_clear_secs || 30);
+          const inp = makeInput(
+            "pref-clip-secs",
+            "number",
+            "30",
+            state.config.clipboard_clear_secs || 30,
+          );
           inp.min = "5";
           inp.max = "300";
           inp.addEventListener("change", () => {
@@ -1966,10 +2390,23 @@
           applyFonts();
           renderToolbar();
           renderStatusBar();
+          syncRamTimer();
         }
+        break;
+      case "ram_metrics":
+        state.lastRamText = formatRamMetrics(msg.metrics);
+        renderStatusBar(state.lastRamText);
         break;
       case "theme_applied": {
         state.effectiveTheme = msg.effective_theme || state.effectiveTheme;
+        if (typeof msg.theme_mode === "string") state.config.theme_mode = msg.theme_mode;
+        if (typeof msg.color_theme === "string") state.config.color_theme = msg.color_theme;
+        if (typeof msg.boost_contrast === "boolean") {
+          state.config.boost_contrast = msg.boost_contrast;
+        }
+        if (typeof msg.backdrop_blur === "boolean") {
+          state.config.backdrop_blur = msg.backdrop_blur;
+        }
         const root = document.documentElement;
         root.setAttribute("data-theme", msg.effective_theme || "dark");
         root.setAttribute("data-theme-mode", msg.theme_mode || "system");
@@ -1984,6 +2421,10 @@
           effectiveTheme: state.effectiveTheme,
         });
         renderToolbar();
+        if (typeof msg.theme_mode === "string" && state.lastThemeMode !== msg.theme_mode) {
+          state.lastThemeMode = msg.theme_mode;
+          UI?.announce?.(themeModeLabel(msg.theme_mode));
+        }
         break;
       }
       case "themes_reloaded": {
@@ -1991,6 +2432,20 @@
         state.themeWarnings = Array.isArray(msg.theme_warnings) ? msg.theme_warnings : [];
         const styleEl = document.getElementById("cael-theme-css");
         if (styleEl && typeof msg.css === "string") styleEl.textContent = msg.css;
+        const themeSel = document.getElementById("pref-color-theme");
+        if (themeSel && UI) {
+          themeSel.textContent = "";
+          UI.orderThemes(state.themes).forEach((t) => {
+            const opt = document.createElement("option");
+            opt.value = t.id;
+            const label = UI.themeDisplayName(t);
+            opt.textContent = t.is_user
+              ? tStr("caelcert.prefs.theme_custom_suffix", "{name} (Custom)", { name: label })
+              : label;
+            themeSel.appendChild(opt);
+          });
+          themeSel.value = state.config.color_theme || "default";
+        }
         state.activeThemeActionsApi?.updateWarnings?.(
           state.themeWarnings,
           tStr("common.prefs.theme.reloaded", "Themes reloaded."),
@@ -2005,7 +2460,10 @@
       case "system_fonts_listed":
         state.systemFonts = msg.fonts || state.systemFonts;
         state.loadingSystemFonts = false;
-        state.activeFontPrefsApi?.updateLists?.({ systemFonts: state.systemFonts, loadingSystemFonts: false });
+        state.activeFontPrefsApi?.updateLists?.({
+          systemFonts: state.systemFonts,
+          loadingSystemFonts: false,
+        });
         break;
       case "i18n_updated":
         if (I18n && msg.i18n) {
@@ -2020,7 +2478,9 @@
           renderPanel();
           const prefsModal = document.getElementById("prefs-modal");
           if (prefsModal && !prefsModal.classList.contains("hidden")) {
-            const activeTabBtn = prefsModal.querySelector(".prefs-nav-btn[aria-current='page'], .prefs-nav-btn.active");
+            const activeTabBtn = prefsModal.querySelector(
+              ".prefs-nav-btn[aria-current='page'], .prefs-nav-btn.active",
+            );
             const activeTab = activeTabBtn?.getAttribute("data-prefs-tab") || "language";
             openPrefs(activeTab, true);
           }
@@ -2184,6 +2644,8 @@
     postIpc({ action: "clear_clipboard_now" });
   });
 
+  document.addEventListener("visibilitychange", syncRamTimer);
+
   applyZoom();
   applySidebar();
   applyFonts();
@@ -2191,5 +2653,6 @@
   renderToolbar();
   renderStatusBar();
   renderPanel();
+  syncRamTimer();
   postIpc({ action: "ready" });
 })();
