@@ -22,3 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Offline codec & hash scratchpad (Base64, Base64URL, hex, URL-encode, SHA-256, SHA-512, BLAKE3).
 - Bespoke emerald/teal shield-and-keyhole squircle application icons.
 - Hostile-input integration test suite (`tests/integration/hostile_input_tests.rs`).
+
+### Changed
+- Upgraded SOPS editor to `getsops/sops` v3 traversal-order SHA-512 MAC, multi-recipient `sops.age[]` wrapping (including mixed `age1...` + `age1pq1...`), YAML/JSON lists inheriting parent key AAD, typed scalars, `mac_only_encrypted`, and `encrypted_regex`.
+- Hardened offline Sigstore bundle verification with multi-hop `leaf -> intermediate(s) -> root` chain walking, `CodeSigning` EKU enforcement, Fulcio OIDC issuer extraction, and constant-time Rekor `canonicalizedBody` binding (blocking grafted unrelated Rekor entries).
+- Added pure-Rust post-quantum (PQC) support: `age1pq1...` / X-Wing (`ML-KEM-768 + X25519`) in `age` & SOPS, NIST FIPS 203/204/205 OID recognition + `quantum_status` in X.509 inspector, cryptographic chain signature verification, FIPS 205 `SLH-DSA-SHA2-128s` Minisign verification/label, and OpenSSH PQ hybrid KEX detection (`mlkem768x25519-sha256`, `sntrup761x25519-sha512@openssh.com`).
+- Removed the static `Strictly Offline` sidebar badge and localized all workbench UI strings into `locales/en-US.json` under `caelcert.*`.
+- Expanded integration tests (all 12 JWT algorithms + JWK/JWKS/X.509, `.p12`/CSR/DER/forged chain/PQC OIDs, SOPS v3 features, `age` classic/PQ/SSH, upstream Minisign Ed25519 & SLH-DSA vectors, SSHSIG, 2-hop Sigstore + Rekor checkpoint & SET + grafting attack) and Tier 2 Playwright E2E panel rendering checks.

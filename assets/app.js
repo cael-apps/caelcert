@@ -6,16 +6,20 @@
   const I18n = window.CaelI18n;
 
   const TOOLS = [
-    { id: "certs", label: "Certificates" },
-    { id: "jwt", label: "JWT / JWK" },
-    { id: "local_ca", label: "Local CA" },
-    { id: "ssh", label: "SSH Audit" },
-    { id: "vault", label: ".env Vault" },
-    { id: "sops", label: "SOPS Editor" },
-    { id: "age", label: "age Encrypt" },
-    { id: "verify", label: "Verify Sigs" },
-    { id: "codecs", label: "Codecs & Hash" },
+    { id: "certs", labelKey: "caelcert.nav.certs", fallback: "Certificates" },
+    { id: "jwt", labelKey: "caelcert.nav.jwt", fallback: "JWT / JWK" },
+    { id: "local_ca", labelKey: "caelcert.nav.local_ca", fallback: "Local CA" },
+    { id: "ssh", labelKey: "caelcert.nav.ssh", fallback: "SSH Audit" },
+    { id: "vault", labelKey: "caelcert.nav.vault", fallback: ".env Vault" },
+    { id: "sops", labelKey: "caelcert.nav.sops", fallback: "SOPS Editor" },
+    { id: "age", labelKey: "caelcert.nav.age", fallback: "age Encrypt" },
+    { id: "verify", labelKey: "caelcert.nav.verify", fallback: "Verify Sigs" },
+    { id: "codecs", labelKey: "caelcert.nav.codecs", fallback: "Codecs & Hash" },
   ];
+
+  function toolLabel(tool) {
+    return tStr(tool.labelKey, tool.fallback);
+  }
 
   const JWT_ALGS = [
     "HS256",
@@ -196,7 +200,7 @@
     if (!nav) return;
     nav.textContent = "";
     TOOLS.forEach((tool, idx) => {
-      const btn = el("button", "nav-tab", tool.label);
+      const btn = el("button", "nav-tab", toolLabel(tool));
       btn.type = "button";
       btn.id = `tab-${tool.id}`;
       btn.setAttribute("role", "tab");
@@ -280,8 +284,11 @@
   function renderCertsPanel(root) {
     root.appendChild(
       makeHeader(
-        "X.509 & PKCS Inspector",
-        "Inspect PEM, DER, CSR, and PKCS#12 (.pfx/.p12) bundles strictly offline. Private key contents are never displayed.",
+        tStr("caelcert.certs.title", "X.509 & PKCS Inspector"),
+        tStr(
+          "caelcert.certs.desc",
+          "Inspect PEM, DER, CSR, and PKCS#12 (.pfx/.p12) bundles locally with chain signature verification and NIST PQC OID detection. Private key contents are never displayed.",
+        ),
       ),
     );
     const err = makeErrorBanner("certs");
@@ -290,26 +297,34 @@
     const card = el("section", "card");
     const ta = makeTextarea(
       "cert-input",
-      "Paste PEM certificate chain, CSR, or Base64 DER…",
+      tStr("caelcert.certs.input_placeholder", "Paste PEM certificate chain, CSR, or Base64 DER…"),
       true,
     );
-    const pw = makeInput("cert-p12-pass", "password", "PKCS#12 password (optional, zeroized in memory)");
+    const pw = makeInput(
+      "cert-p12-pass",
+      "password",
+      tStr("caelcert.certs.p12_placeholder", "PKCS#12 password (optional, zeroized in memory)"),
+    );
     const actions = el("div", "row-wrap");
     actions.appendChild(
-      makeBtn("Inspect Text", "btn-primary", () => {
+      makeBtn(tStr("caelcert.certs.inspect_text", "Inspect Text"), "btn-primary", () => {
         clearError("certs");
         postIpc({ action: "inspect_cert_text", text: ta.value });
       }),
     );
     actions.appendChild(
-      makeBtn("Open File (.pem/.der/.csr/.pfx/.p12)…", "btn-secondary", () => {
-        clearError("certs");
-        postIpc({ action: "inspect_cert_file", password: pw.value });
-        pw.value = "";
-      }),
+      makeBtn(
+        tStr("caelcert.certs.open_file", "Open File (.pem/.der/.csr/.pfx/.p12)…"),
+        "btn-secondary",
+        () => {
+          clearError("certs");
+          postIpc({ action: "inspect_cert_file", password: pw.value });
+          pw.value = "";
+        },
+      ),
     );
-    card.appendChild(makeField("Certificate / CSR Input", ta));
-    card.appendChild(makeField("PKCS#12 Password", pw));
+    card.appendChild(makeField(tStr("caelcert.certs.input_label", "Certificate / CSR Input"), ta));
+    card.appendChild(makeField(tStr("caelcert.certs.p12_label", "PKCS#12 Password"), pw));
     card.appendChild(actions);
     root.appendChild(card);
 
@@ -317,7 +332,21 @@
     if (!rep) return;
 
     const sum = el("section", "card");
-    sum.appendChild(el("h2", "card-title", `Report — ${rep.format} (${rep.certificates.length} cert(s), ${rep.csrs.length} CSR(s))`));
+    sum.appendChild(
+      el(
+        "h2",
+        "card-title",
+        tStr(
+          "caelcert.certs.report_title",
+          "Report — {format} ({certs} cert(s), {csrs} CSR(s))",
+          {
+            format: rep.format,
+            certs: rep.certificates.length,
+            csrs: rep.csrs.length,
+          },
+        ),
+      ),
+    );
     if (rep.warnings && rep.warnings.length > 0) {
       const ul = el("ul", "warn-list");
       rep.warnings.forEach((w) => {
@@ -329,7 +358,15 @@
       const chainWrap = el("div", "row-wrap");
       rep.chain.forEach((link, idx) => {
         if (idx > 0) chainWrap.appendChild(el("span", "", "→"));
-        chainWrap.appendChild(el("span", "pill", `${link.role.toUpperCase()}: ${link.subject}`));
+        let sigTag = "";
+        if (link.signature_verified === true) {
+          sigTag = ` (${tStr("caelcert.certs.chain_sig_ok", "sig verified")})`;
+        } else if (link.signature_verified === false) {
+          sigTag = ` (${tStr("caelcert.certs.chain_sig_fail", "sig FAILED")})`;
+        }
+        chainWrap.appendChild(
+          el("span", "pill", `${link.role.toUpperCase()}: ${link.subject}${sigTag}`),
+        );
       });
       sum.appendChild(chainWrap);
     }
@@ -353,22 +390,46 @@
       track.appendChild(fill);
       cc.appendChild(track);
 
+      const qLabel =
+        c.quantum_status === "post_quantum"
+          ? tStr("caelcert.common.quantum_pq", "Post-Quantum (NIST PQC)")
+          : tStr("caelcert.common.quantum_classical", "Classical");
+
       const dl = el("dl", "kv-list");
-      addKv(dl, "Issuer", c.issuer);
-      addKv(dl, "Serial", c.serial_hex, true);
-      addKv(dl, "Validity", `${c.not_before} → ${c.not_after} (${c.days_remaining}d remaining)`);
-      addKv(dl, "Signature Alg", c.signature_algorithm);
-      addKv(dl, "Public Key", `${c.public_key_algorithm}${c.public_key_bits ? ` (${c.public_key_bits} bits)` : ""}`);
-      addKv(dl, "SHA-256", c.sha256_fingerprint, true);
-      if (c.sans.length) addKv(dl, "SANs", c.sans.join(", "), true);
-      if (c.key_usage.length) addKv(dl, "Key Usage", c.key_usage.join(", "));
-      if (c.extended_key_usage.length) addKv(dl, "Extended KU", c.extended_key_usage.join(", "));
+      addKv(dl, tStr("caelcert.certs.issuer", "Issuer"), c.issuer);
+      addKv(dl, tStr("caelcert.certs.serial", "Serial"), c.serial_hex, true);
+      addKv(
+        dl,
+        tStr("caelcert.certs.validity", "Validity"),
+        `${c.not_before} → ${c.not_after} (${c.days_remaining}d)`,
+      );
+      addKv(dl, tStr("caelcert.certs.sig_alg", "Signature Alg"), c.signature_algorithm);
+      addKv(
+        dl,
+        tStr("caelcert.certs.pub_key", "Public Key"),
+        `${c.public_key_algorithm}${c.public_key_bits ? ` (${c.public_key_bits} bits)` : ""}`,
+      );
+      addKv(dl, tStr("caelcert.common.quantum_status", "Quantum Status"), qLabel);
+      addKv(dl, tStr("caelcert.certs.sha256", "SHA-256"), c.sha256_fingerprint, true);
+      if (c.sans.length) addKv(dl, tStr("caelcert.certs.sans", "SANs"), c.sans.join(", "), true);
+      if (c.key_usage.length) {
+        addKv(dl, tStr("caelcert.certs.key_usage", "Key Usage"), c.key_usage.join(", "));
+      }
+      if (c.extended_key_usage.length) {
+        addKv(
+          dl,
+          tStr("caelcert.certs.ext_key_usage", "Extended KU"),
+          c.extended_key_usage.join(", "),
+        );
+      }
       cc.appendChild(dl);
 
       if (c.warnings.length > 0) {
         const ul = el("ul", "warn-list");
         c.warnings.forEach((w) => {
-          ul.appendChild(el("li", "", `Warning: ${w}`));
+          ul.appendChild(
+            el("li", "", tStr("caelcert.common.warning_prefix", "Warning: {msg}", { msg: w })),
+          );
         });
         cc.appendChild(ul);
       }
@@ -377,17 +438,38 @@
 
     rep.csrs.forEach((csr) => {
       const cc = el("section", "card");
-      cc.appendChild(el("h3", "card-title", `CSR — ${csr.subject}`));
+      cc.appendChild(
+        el("h3", "card-title", tStr("caelcert.certs.csr_title", "CSR — {subject}", { subject: csr.subject })),
+      );
+      const qLabel =
+        csr.quantum_status === "post_quantum"
+          ? tStr("caelcert.common.quantum_pq", "Post-Quantum (NIST PQC)")
+          : tStr("caelcert.common.quantum_classical", "Classical");
       const dl = el("dl", "kv-list");
-      addKv(dl, "Public Key", `${csr.public_key_algorithm}${csr.public_key_bits ? ` (${csr.public_key_bits} bits)` : ""}`);
-      addKv(dl, "Signature Alg", csr.signature_algorithm);
-      addKv(dl, "Self-Signature", csr.signature_valid ? "VALID" : "INVALID");
-      if (csr.sans.length) addKv(dl, "Requested SANs", csr.sans.join(", "), true);
+      addKv(
+        dl,
+        tStr("caelcert.certs.pub_key", "Public Key"),
+        `${csr.public_key_algorithm}${csr.public_key_bits ? ` (${csr.public_key_bits} bits)` : ""}`,
+      );
+      addKv(dl, tStr("caelcert.certs.sig_alg", "Signature Alg"), csr.signature_algorithm);
+      addKv(dl, tStr("caelcert.common.quantum_status", "Quantum Status"), qLabel);
+      addKv(
+        dl,
+        tStr("caelcert.certs.self_sig", "Self-Signature"),
+        csr.signature_valid
+          ? tStr("caelcert.common.valid", "VALID")
+          : tStr("caelcert.common.invalid", "INVALID"),
+      );
+      if (csr.sans.length) {
+        addKv(dl, tStr("caelcert.certs.requested_sans", "Requested SANs"), csr.sans.join(", "), true);
+      }
       cc.appendChild(dl);
       if (csr.warnings.length > 0) {
         const ul = el("ul", "warn-list");
         csr.warnings.forEach((w) => {
-          ul.appendChild(el("li", "", `Warning: ${w}`));
+          ul.appendChild(
+            el("li", "", tStr("caelcert.common.warning_prefix", "Warning: {msg}", { msg: w })),
+          );
         });
         cc.appendChild(ul);
       }
@@ -398,18 +480,28 @@
   function renderJwtPanel(root) {
     root.appendChild(
       makeHeader(
-        "JWT / JWK Offline Workbench",
-        "Decode headers/claims and verify with an explicit strict algorithm allowlist. 'alg: none' and HS/RS confusion are always rejected.",
+        tStr("caelcert.jwt.title", "JWT / JWK Offline Workbench"),
+        tStr(
+          "caelcert.jwt.desc",
+          "Decode headers/claims and verify with an explicit strict algorithm allowlist. 'alg: none' and HS/RS confusion are always rejected.",
+        ),
       ),
     );
     const err = makeErrorBanner("jwt");
     if (err) root.appendChild(err);
 
     const card = el("section", "card");
-    const tokenTa = makeTextarea("jwt-token", "eyJhbGciOi...", false);
+    const tokenTa = makeTextarea(
+      "jwt-token",
+      tStr("caelcert.jwt.token_placeholder", "eyJhbGciOi..."),
+      false,
+    );
     const keyTa = makeTextarea(
       "jwt-key",
-      "HMAC secret (or hex:/b64:...), PEM SPKI / X.509 cert, or JWK / JWKS JSON…",
+      tStr(
+        "caelcert.jwt.key_placeholder",
+        "HMAC secret (or hex:/b64:...), PEM SPKI / X.509 cert, or JWK / JWKS JSON…",
+      ),
       false,
     );
     const algGrid = el("div", "alg-grid");
@@ -427,21 +519,26 @@
     });
     const actions = el("div", "row-wrap");
     actions.appendChild(
-      makeBtn("Decode Only", "btn-secondary", () => {
+      makeBtn(tStr("caelcert.jwt.decode_only", "Decode Only"), "btn-secondary", () => {
         clearError("jwt");
         postIpc({ action: "decode_jwt", token: tokenTa.value });
       }),
     );
     actions.appendChild(
-      makeBtn("Verify with Allowlist", "btn-primary", () => {
+      makeBtn(tStr("caelcert.jwt.verify_btn", "Verify with Allowlist"), "btn-primary", () => {
         clearError("jwt");
         const allowed = algChecks.filter((c) => c.checked).map((c) => c.value);
         postIpc({ action: "verify_jwt", token: tokenTa.value, key: keyTa.value, allowed_algs: allowed });
       }),
     );
-    card.appendChild(makeField("JWT Token", tokenTa));
-    card.appendChild(makeField("Trusted Verification Key / Secret", keyTa));
-    card.appendChild(makeField("Explicit Algorithm Allowlist (none is never permitted)", algGrid));
+    card.appendChild(makeField(tStr("caelcert.jwt.token_label", "JWT Token"), tokenTa));
+    card.appendChild(makeField(tStr("caelcert.jwt.key_label", "Trusted Verification Key / Secret"), keyTa));
+    card.appendChild(
+      makeField(
+        tStr("caelcert.jwt.algs_label", "Explicit Algorithm Allowlist (none is never permitted)"),
+        algGrid,
+      ),
+    );
     card.appendChild(actions);
     root.appendChild(card);
 
@@ -449,14 +546,15 @@
     if (!r) return;
     if (r.signature_checked) {
       const cls = r.signature_valid ? "status-banner ok" : "status-banner err";
+      const detail = `${r.alg}${r.key_type_detected ? ` / ${r.key_type_detected}` : ""}`;
       const txt = r.signature_valid
-        ? `VALID signature (${r.alg}${r.key_type_detected ? ` / ${r.key_type_detected}` : ""})`
-        : r.error || "Signature verification FAILED.";
+        ? tStr("caelcert.jwt.valid_banner", "VALID signature ({detail})", { detail })
+        : r.error || tStr("caelcert.jwt.fail_default", "Signature verification FAILED.");
       root.appendChild(el("div", cls, txt));
     }
     if (r.warnings && r.warnings.length > 0) {
       const wc = el("section", "card");
-      wc.appendChild(el("h3", "card-title", "Security & Timing Warnings"));
+      wc.appendChild(el("h3", "card-title", tStr("caelcert.jwt.warnings_title", "Security & Timing Warnings")));
       const ul = el("ul", "warn-list");
       r.warnings.forEach((w) => {
         ul.appendChild(el("li", "", w));
@@ -466,10 +564,10 @@
     }
     const grid = el("div", "grid-2");
     const hCard = el("section", "card");
-    hCard.appendChild(el("h3", "card-title", "Header"));
+    hCard.appendChild(el("h3", "card-title", tStr("caelcert.jwt.header_title", "Header")));
     hCard.appendChild(el("pre", "code-block", r.header_json));
     const pCard = el("section", "card");
-    pCard.appendChild(el("h3", "card-title", "Payload"));
+    pCard.appendChild(el("h3", "card-title", tStr("caelcert.jwt.payload_title", "Payload")));
     pCard.appendChild(el("pre", "code-block", r.payload_json));
     grid.appendChild(hCard);
     grid.appendChild(pCard);
@@ -477,11 +575,16 @@
 
     if (r.time_claims && r.time_claims.length > 0) {
       const tc = el("section", "card");
-      tc.appendChild(el("h3", "card-title", "Time Claims"));
+      tc.appendChild(el("h3", "card-title", tStr("caelcert.jwt.time_claims", "Time Claims")));
       const tbl = el("table", "data-table");
       const thead = el("thead");
       const hr = el("tr");
-      ["Claim", "Timestamp (UTC)", "Epoch", "Status"].forEach((h) => {
+      [
+        tStr("caelcert.jwt.col_claim", "Claim"),
+        tStr("caelcert.jwt.col_timestamp", "Timestamp (UTC)"),
+        tStr("caelcert.jwt.col_epoch", "Epoch"),
+        tStr("caelcert.jwt.col_status", "Status"),
+      ].forEach((h) => {
         hr.appendChild(el("th", "", h));
       });
       thead.appendChild(hr);
@@ -504,8 +607,11 @@
   function renderLocalCaPanel(root) {
     root.appendChild(
       makeHeader(
-        "Local Dev CA Generator",
-        "Generate local Root/Leaf CAs or self-signed certificates with SANs (exportable for CaelTap). Never mutates your OS trust store automatically.",
+        tStr("caelcert.local_ca.title", "Local Dev CA Generator"),
+        tStr(
+          "caelcert.local_ca.desc",
+          "Generate local Root/Leaf CAs or self-signed certificates with SANs (exportable for CaelTap). Never mutates your OS trust store automatically.",
+        ),
       ),
     );
     const err = makeErrorBanner("local_ca");
@@ -514,7 +620,10 @@
     const card = el("section", "card");
     const modeSel = el("select", "field-select");
     modeSel.id = "ca-mode";
-    [["root_and_leaf", "Root CA + Leaf Certificate"], ["self_signed", "Self-Signed Certificate"]].forEach(([v, l]) => {
+    [
+      ["root_and_leaf", tStr("caelcert.local_ca.mode_root_leaf", "Root CA + Leaf Certificate")],
+      ["self_signed", tStr("caelcert.local_ca.mode_self", "Self-Signed Certificate")],
+    ].forEach(([v, l]) => {
       const o = el("option", "", l);
       o.value = v;
       modeSel.appendChild(o);
@@ -527,24 +636,29 @@
       algSel.appendChild(o);
     });
     const cn = makeInput("ca-cn", "text", "localhost", "localhost");
-    const org = makeInput("ca-org", "text", "Local Dev", "CaelCert Local Dev");
-    const sans = makeInput("ca-sans", "text", "localhost, 127.0.0.1, *.local.test", "localhost, 127.0.0.1");
+    const org = makeInput(
+      "ca-org",
+      "text",
+      tStr("caelcert.local_ca.org_default", "CaelCert Local Dev"),
+      tStr("caelcert.local_ca.org_default", "CaelCert Local Dev"),
+    );
+    const sans = makeInput("ca-sans", "text", "localhost, 127.0.0.1, *.example.test", "localhost, 127.0.0.1");
     const caDays = makeInput("ca-days", "number", "365", "365");
     const leafDays = makeInput("ca-leaf-days", "number", "90", "90");
 
     const grid = el("div", "grid-2");
-    grid.appendChild(makeField("Mode", modeSel));
-    grid.appendChild(makeField("Key Algorithm", algSel));
-    grid.appendChild(makeField("Common Name (CN)", cn));
-    grid.appendChild(makeField("Organization", org));
-    grid.appendChild(makeField("CA Validity (days)", caDays));
-    grid.appendChild(makeField("Leaf Validity (days)", leafDays));
+    grid.appendChild(makeField(tStr("caelcert.local_ca.mode", "Mode"), modeSel));
+    grid.appendChild(makeField(tStr("caelcert.local_ca.key_alg", "Key Algorithm"), algSel));
+    grid.appendChild(makeField(tStr("caelcert.local_ca.cn", "Common Name (CN)"), cn));
+    grid.appendChild(makeField(tStr("caelcert.local_ca.org", "Organization"), org));
+    grid.appendChild(makeField(tStr("caelcert.local_ca.ca_days", "CA Validity (days)"), caDays));
+    grid.appendChild(makeField(tStr("caelcert.local_ca.leaf_days", "Leaf Validity (days)"), leafDays));
     card.appendChild(grid);
-    card.appendChild(makeField("SANs (comma-separated DNS or IP)", sans));
+    card.appendChild(makeField(tStr("caelcert.local_ca.sans", "SANs (comma-separated DNS or IP)"), sans));
 
     const actions = el("div", "row-wrap");
     actions.appendChild(
-      makeBtn("Generate Bundle", "btn-primary", () => {
+      makeBtn(tStr("caelcert.local_ca.generate", "Generate Bundle"), "btn-primary", () => {
         clearError("local_ca");
         postIpc({
           action: "generate_local_ca",
@@ -561,7 +675,7 @@
       }),
     );
     actions.appendChild(
-      makeBtn("Export Certs & Keys to Folder…", "btn-secondary", () => {
+      makeBtn(tStr("caelcert.local_ca.export", "Export Certs & Keys to Folder…"), "btn-secondary", () => {
         clearError("local_ca");
         postIpc({ action: "export_local_ca" });
       }),
@@ -571,22 +685,40 @@
 
     if (state.localCaExportedFiles) {
       root.appendChild(
-        el("div", "status-banner ok", `Exported: ${state.localCaExportedFiles.join(", ")}`),
+        el(
+          "div",
+          "status-banner ok",
+          tStr("caelcert.local_ca.exported", "Exported: {files}", {
+            files: state.localCaExportedFiles.join(", "),
+          }),
+        ),
       );
     }
     const b = state.localCaBundle;
     if (!b) return;
     const out = el("section", "card");
-    out.appendChild(el("h3", "card-title", `Generated ${b.common_name} (${b.key_alg}) — private keys kept in zeroized Rust memory until export`));
+    out.appendChild(
+      el(
+        "h3",
+        "card-title",
+        tStr(
+          "caelcert.local_ca.generated_title",
+          "Generated {cn} ({alg}) — private keys kept in zeroized Rust memory until export",
+          { cn: b.common_name, alg: b.key_alg },
+        ),
+      ),
+    );
     out.appendChild(el("pre", "code-block", b.fullchain_pem || b.ca_cert_pem));
-    out.appendChild(el("h3", "card-title", "Manual OS Trust-Store Instructions"));
+    out.appendChild(
+      el("h3", "card-title", tStr("caelcert.local_ca.instructions", "Manual OS Trust-Store Instructions")),
+    );
     const dl = el("dl", "kv-list");
-    addKv(dl, "Windows Install", b.instructions.windows_install, true);
-    addKv(dl, "Windows Remove", b.instructions.windows_uninstall, true);
-    addKv(dl, "Linux (Debian)", b.instructions.linux_debian_install, true);
-    addKv(dl, "Linux Remove", b.instructions.linux_debian_uninstall, true);
-    addKv(dl, "macOS Install", b.instructions.macos_install, true);
-    addKv(dl, "macOS Remove", b.instructions.macos_uninstall, true);
+    addKv(dl, tStr("caelcert.local_ca.win_install", "Windows Install"), b.instructions.windows_install, true);
+    addKv(dl, tStr("caelcert.local_ca.win_remove", "Windows Remove"), b.instructions.windows_uninstall, true);
+    addKv(dl, tStr("caelcert.local_ca.linux_install", "Linux (Debian)"), b.instructions.linux_debian_install, true);
+    addKv(dl, tStr("caelcert.local_ca.linux_remove", "Linux Remove"), b.instructions.linux_debian_uninstall, true);
+    addKv(dl, tStr("caelcert.local_ca.macos_install", "macOS Install"), b.instructions.macos_install, true);
+    addKv(dl, tStr("caelcert.local_ca.macos_remove", "macOS Remove"), b.instructions.macos_uninstall, true);
     out.appendChild(dl);
     root.appendChild(out);
   }
@@ -594,8 +726,11 @@
   function renderSshPanel(root) {
     root.appendChild(
       makeHeader(
-        "SSH Config & Public-Key Auditor (Read-Only)",
-        "Inspect ~/.ssh/config and .pub files safely without modifying configs or reading private keys. Include loops are detected and blocked.",
+        tStr("caelcert.ssh.title", "SSH Config & Public-Key Auditor (Read-Only)"),
+        tStr(
+          "caelcert.ssh.desc",
+          "Inspect ~/.ssh/config and .pub files safely without modifying configs or reading private keys. Include loops are detected and blocked.",
+        ),
       ),
     );
     const err = makeErrorBanner("ssh");
@@ -603,21 +738,29 @@
 
     const card = el("section", "card");
     const actions = el("div", "row-wrap");
-    actions.appendChild(makeBtn("Audit ~/.ssh/config", "btn-primary", () => {
+    actions.appendChild(makeBtn(tStr("caelcert.ssh.audit_default", "Audit ~/.ssh/config"), "btn-primary", () => {
       clearError("ssh");
       postIpc({ action: "audit_default_ssh" });
     }));
-    actions.appendChild(makeBtn("Open Config File…", "btn-secondary", () => {
+    actions.appendChild(makeBtn(tStr("caelcert.ssh.open_file", "Open Config File…"), "btn-secondary", () => {
       clearError("ssh");
       postIpc({ action: "audit_ssh_file" });
     }));
     card.appendChild(actions);
 
-    const cfgTa = makeTextarea("ssh-config-text", "Or paste SSH config snippet…", false);
-    const pubTa = makeTextarea("ssh-pub-text", "Or paste OpenSSH public key line(s) (ssh-ed25519 …)", false);
-    card.appendChild(makeField("SSH Config Text", cfgTa));
-    card.appendChild(makeField("Public Key(s)", pubTa));
-    card.appendChild(makeBtn("Audit Pasted Text", "btn-secondary", () => {
+    const cfgTa = makeTextarea(
+      "ssh-config-text",
+      tStr("caelcert.ssh.config_placeholder", "Or paste SSH config snippet…"),
+      false,
+    );
+    const pubTa = makeTextarea(
+      "ssh-pub-text",
+      tStr("caelcert.ssh.pubkey_placeholder", "Or paste OpenSSH public key line(s) (ssh-ed25519 …)"),
+      false,
+    );
+    card.appendChild(makeField(tStr("caelcert.ssh.config_label", "SSH Config Text"), cfgTa));
+    card.appendChild(makeField(tStr("caelcert.ssh.pubkey_label", "Public Key(s)"), pubTa));
+    card.appendChild(makeBtn(tStr("caelcert.ssh.audit_text", "Audit Pasted Text"), "btn-secondary", () => {
       clearError("ssh");
       postIpc({ action: "audit_ssh_text", config_text: cfgTa.value, pubkeys_text: pubTa.value });
     }));
@@ -625,12 +768,31 @@
 
     const r = state.sshReport;
     if (!r) return;
+    if (r.pq_kex_detected && r.pq_kex_detected.length > 0) {
+      root.appendChild(
+        el(
+          "div",
+          "status-banner ok",
+          tStr("caelcert.ssh.pq_kex_banner", "Post-Quantum Hybrid KEX detected: {algs}", {
+            algs: r.pq_kex_detected.join(", "),
+          }),
+        ),
+      );
+    }
     if (r.duplicate_hosts.length > 0 || r.warnings.length > 0) {
       const wc = el("section", "card");
-      wc.appendChild(el("h3", "card-title", "Audit Warnings"));
+      wc.appendChild(el("h3", "card-title", tStr("caelcert.ssh.warnings_title", "Audit Warnings")));
       const ul = el("ul", "warn-list");
       if (r.duplicate_hosts.length > 0) {
-        ul.appendChild(el("li", "", `Duplicate Host entries: ${r.duplicate_hosts.join(", ")}`));
+        ul.appendChild(
+          el(
+            "li",
+            "",
+            tStr("caelcert.ssh.dup_hosts", "Duplicate Host entries: {hosts}", {
+              hosts: r.duplicate_hosts.join(", "),
+            }),
+          ),
+        );
       }
       r.warnings.forEach((w) => {
         ul.appendChild(el("li", "", w));
@@ -641,11 +803,25 @@
 
     if (r.hosts.length > 0) {
       const hc = el("section", "card");
-      hc.appendChild(el("h3", "card-title", `Hosts (${r.hosts.length}, ${r.included_files_count} file(s))`));
+      hc.appendChild(
+        el(
+          "h3",
+          "card-title",
+          tStr("caelcert.ssh.hosts_title", "Hosts ({count}, {files} file(s))", {
+            count: r.hosts.length,
+            files: r.included_files_count,
+          }),
+        ),
+      );
       const tbl = el("table", "data-table");
       const thead = el("thead");
       const hr = el("tr");
-      ["Host", "Target", "IdentityFile(s)", "Warnings"].forEach((h) => {
+      [
+        tStr("caelcert.ssh.col_host", "Host"),
+        tStr("caelcert.ssh.col_target", "Target"),
+        tStr("caelcert.ssh.col_identity", "IdentityFile(s)"),
+        tStr("caelcert.common.warnings", "Warnings"),
+      ].forEach((h) => {
         hr.appendChild(el("th", "", h));
       });
       thead.appendChild(hr);
@@ -657,7 +833,7 @@
         tr.appendChild(el("td", "mono", h.patterns.join(" ")));
         tr.appendChild(el("td", "mono", `${h.user ? `${h.user}@` : ""}${h.hostname || ""}${h.port ? `:${h.port}` : ""}`));
         tr.appendChild(el("td", "mono", h.identity_files.join(", ") || "—"));
-        tr.appendChild(el("td", "", h.warnings.join(" | ") || "OK"));
+        tr.appendChild(el("td", "", h.warnings.join(" | ") || tStr("caelcert.common.ok", "OK")));
         tbody.appendChild(tr);
       });
       tbl.appendChild(tbody);
@@ -667,11 +843,22 @@
 
     if (r.public_keys.length > 0) {
       const kc = el("section", "card");
-      kc.appendChild(el("h3", "card-title", `Public Keys (${r.public_keys.length})`));
+      kc.appendChild(
+        el(
+          "h3",
+          "card-title",
+          tStr("caelcert.ssh.pubkeys_title", "Public Keys ({count})", { count: r.public_keys.length }),
+        ),
+      );
       const tbl = el("table", "data-table");
       const thead = el("thead");
       const hr = el("tr");
-      ["Source", "Algorithm", "SHA-256 Fingerprint", "Findings"].forEach((h) => {
+      [
+        tStr("caelcert.ssh.col_source", "Source"),
+        tStr("caelcert.ssh.col_alg", "Algorithm"),
+        tStr("caelcert.ssh.col_fp", "SHA-256 Fingerprint"),
+        tStr("caelcert.ssh.col_findings", "Findings"),
+      ].forEach((h) => {
         hr.appendChild(el("th", "", h));
       });
       thead.appendChild(hr);
@@ -683,7 +870,7 @@
         tr.appendChild(el("td", "mono", k.source));
         tr.appendChild(el("td", "mono", k.algorithm));
         tr.appendChild(el("td", "mono", k.fingerprint_sha256));
-        tr.appendChild(el("td", "", k.warnings.join(" | ") || "OK"));
+        tr.appendChild(el("td", "", k.warnings.join(" | ") || tStr("caelcert.common.ok", "OK")));
         tbody.appendChild(tr);
       });
       tbl.appendChild(tbody);
@@ -695,8 +882,11 @@
   function renderVaultPanel(root) {
     root.appendChild(
       makeHeader(
-        ".env OS-Keychain Vault",
-        "Secrets live in an XChaCha20-Poly1305 AEAD-sealed file keyed by a 256-bit random master key in your OS keychain (never downgrades to plaintext).",
+        tStr("caelcert.vault.title", ".env OS-Keychain Vault"),
+        tStr(
+          "caelcert.vault.desc",
+          "Secrets live in an XChaCha20-Poly1305 AEAD-sealed file keyed by a 256-bit random master key in your OS keychain (never downgrades to plaintext).",
+        ),
       ),
     );
     const err = makeErrorBanner("vault");
@@ -709,33 +899,41 @@
       state.vaultSelectedProfile = profInput.value.trim() || "default";
     });
     const keyInput = makeInput("vault-key", "text", "DATABASE_URL");
-    const valInput = makeInput("vault-val", "password", "secret value");
-    grid.appendChild(makeField("Profile", profInput));
-    grid.appendChild(makeField("Key Name", keyInput));
-    grid.appendChild(makeField("Value (masked)", valInput));
+    const valInput = makeInput(
+      "vault-val",
+      "password",
+      tStr("caelcert.vault.value_placeholder", "secret value"),
+    );
+    grid.appendChild(makeField(tStr("caelcert.vault.profile", "Profile"), profInput));
+    grid.appendChild(makeField(tStr("caelcert.vault.key_name", "Key Name"), keyInput));
+    grid.appendChild(makeField(tStr("caelcert.vault.value", "Value (masked)"), valInput));
     card.appendChild(grid);
 
     const actions = el("div", "row-wrap");
-    actions.appendChild(makeBtn("Save Entry", "btn-primary", () => {
+    actions.appendChild(makeBtn(tStr("caelcert.vault.save_entry", "Save Entry"), "btn-primary", () => {
       clearError("vault");
       const p = profInput.value.trim() || "default";
       state.vaultSelectedProfile = p;
       postIpc({ action: "vault_set_entry", profile: p, key: keyInput.value.trim(), value: valInput.value });
       valInput.value = "";
     }));
-    actions.appendChild(makeBtn("Import .env File…", "btn-secondary", () => {
+    actions.appendChild(makeBtn(tStr("caelcert.vault.import_file", "Import .env File…"), "btn-secondary", () => {
       clearError("vault");
       postIpc({ action: "vault_import_env_file", profile: profInput.value.trim() || "default" });
     }));
-    actions.appendChild(makeBtn("Refresh Vault", "btn-secondary", () => {
+    actions.appendChild(makeBtn(tStr("caelcert.vault.refresh", "Refresh Vault"), "btn-secondary", () => {
       clearError("vault");
       postIpc({ action: "vault_list" });
     }));
     card.appendChild(actions);
 
-    const exTa = makeTextarea("vault-example", "Paste .env.example to diff keys (never exposes secret values)…", false);
-    card.appendChild(makeField("Diff vs .env.example", exTa));
-    card.appendChild(makeBtn("Compare Keys", "btn-secondary", () => {
+    const exTa = makeTextarea(
+      "vault-example",
+      tStr("caelcert.vault.diff_placeholder", "Paste .env.example to diff keys (never exposes secret values)…"),
+      false,
+    );
+    card.appendChild(makeField(tStr("caelcert.vault.diff_label", "Diff vs .env.example"), exTa));
+    card.appendChild(makeBtn(tStr("caelcert.vault.compare", "Compare Keys"), "btn-secondary", () => {
       clearError("vault");
       postIpc({ action: "vault_diff_example", profile: profInput.value.trim() || "default", example_text: exTa.value });
     }));
@@ -744,11 +942,14 @@
     if (state.vaultDiff) {
       const d = state.vaultDiff;
       const dc = el("section", "card");
-      dc.appendChild(el("h3", "card-title", `Key Diff — ${d.profile}`));
+      dc.appendChild(
+        el("h3", "card-title", tStr("caelcert.vault.diff_title", "Key Diff — {profile}", { profile: d.profile })),
+      );
+      const noneTxt = tStr("caelcert.common.none", "None");
       const dl = el("dl", "kv-list");
-      addKv(dl, "Missing in Vault", d.missing_in_profile.join(", ") || "None", true);
-      addKv(dl, "Extra in Vault", d.extra_in_profile.join(", ") || "None", true);
-      addKv(dl, "Matched", d.present_in_both.join(", ") || "None", true);
+      addKv(dl, tStr("caelcert.vault.diff_missing", "Missing in Vault"), d.missing_in_profile.join(", ") || noneTxt, true);
+      addKv(dl, tStr("caelcert.vault.diff_extra", "Extra in Vault"), d.extra_in_profile.join(", ") || noneTxt, true);
+      addKv(dl, tStr("caelcert.vault.diff_matched", "Matched"), d.present_in_both.join(", ") || noneTxt, true);
       dc.appendChild(dl);
       root.appendChild(dc);
     }
@@ -756,8 +957,17 @@
     state.vaultProfiles.forEach((p) => {
       const pc = el("section", "card");
       const hdr = el("div", "row-wrap");
-      hdr.appendChild(el("h3", "card-title", `Profile: ${p.name} (${p.keys.length} key(s))`));
-      hdr.appendChild(makeBtn("Delete Profile", "btn-danger btn-compact", () => {
+      hdr.appendChild(
+        el(
+          "h3",
+          "card-title",
+          tStr("caelcert.vault.profile_title", "Profile: {name} ({count} key(s))", {
+            name: p.name,
+            count: p.keys.length,
+          }),
+        ),
+      );
+      hdr.appendChild(makeBtn(tStr("caelcert.vault.delete_profile", "Delete Profile"), "btn-danger btn-compact", () => {
         postIpc({ action: "vault_delete_profile", profile: p.name });
       }));
       pc.appendChild(hdr);
@@ -770,18 +980,26 @@
         tr.appendChild(el("td", "mono", k));
         tr.appendChild(el("td", "mono", state.vaultRevealed[rk] !== undefined ? state.vaultRevealed[rk] : "••••••••"));
         const act = el("td", "row-wrap");
-        act.appendChild(makeBtn(state.vaultRevealed[rk] !== undefined ? "Hide" : "Reveal", "btn-secondary btn-compact", () => {
-          if (state.vaultRevealed[rk] !== undefined) {
-            delete state.vaultRevealed[rk];
-            renderPanel();
-          } else {
-            postIpc({ action: "vault_reveal_entry", profile: p.name, key: k });
-          }
-        }));
-        act.appendChild(makeBtn("Copy", "btn-secondary btn-compact", () => {
+        act.appendChild(
+          makeBtn(
+            state.vaultRevealed[rk] !== undefined
+              ? tStr("caelcert.common.hide", "Hide")
+              : tStr("caelcert.common.reveal", "Reveal"),
+            "btn-secondary btn-compact",
+            () => {
+              if (state.vaultRevealed[rk] !== undefined) {
+                delete state.vaultRevealed[rk];
+                renderPanel();
+              } else {
+                postIpc({ action: "vault_reveal_entry", profile: p.name, key: k });
+              }
+            },
+          ),
+        );
+        act.appendChild(makeBtn(tStr("caelcert.common.copy", "Copy"), "btn-secondary btn-compact", () => {
           postIpc({ action: "vault_copy_entry", profile: p.name, key: k });
         }));
-        act.appendChild(makeBtn("Delete", "btn-danger btn-compact", () => {
+        act.appendChild(makeBtn(tStr("caelcert.common.delete", "Delete"), "btn-danger btn-compact", () => {
           delete state.vaultRevealed[rk];
           postIpc({ action: "vault_delete_entry", profile: p.name, key: k });
         }));
@@ -797,16 +1015,27 @@
   function renderSopsPanel(root) {
     root.appendChild(
       makeHeader(
-        "SOPS Encrypted File Editor (age Backend)",
-        "Pure-Rust SOPS v3 editor. Decrypted values stay strictly in zeroized memory and re-encrypt atomically on save with zero plaintext temp files.",
+        tStr("caelcert.sops.title", "SOPS Encrypted File Editor (age Backend)"),
+        tStr(
+          "caelcert.sops.desc",
+          "Pure-Rust SOPS v3 editor (multi-recipient, lists, mac_only_encrypted, encrypted_regex, age1pq1...). Values stay in zeroized memory with zero plaintext temp files.",
+        ),
       ),
     );
     const err = makeErrorBanner("sops");
     if (err) root.appendChild(err);
 
     const card = el("section", "card");
-    const idInput = makeInput("sops-identity", "password", "AGE-SECRET-KEY-1... (never stored)");
-    const recInput = makeInput("sops-recipient", "text", "age1... recipient (for New SOPS file)");
+    const idInput = makeInput(
+      "sops-identity",
+      "password",
+      tStr("caelcert.sops.identity_placeholder", "AGE-SECRET-KEY-PQ-1... or AGE-SECRET-KEY-1... (never stored)"),
+    );
+    const recInput = makeInput(
+      "sops-recipient",
+      "text",
+      tStr("caelcert.sops.recipient_placeholder", "age1pq1... or age1... (comma-separated)"),
+    );
     const fmtSel = el("select", "field-select");
     fmtSel.id = "sops-format";
     [["yaml", "YAML"], ["json", "JSON"], ["env", "ENV"], ["ini", "INI"]].forEach(([v, l]) => {
@@ -815,18 +1044,18 @@
       fmtSel.appendChild(o);
     });
     const grid = el("div", "grid-2");
-    grid.appendChild(makeField("age Identity Key (masked)", idInput));
-    grid.appendChild(makeField("Format", fmtSel));
+    grid.appendChild(makeField(tStr("caelcert.sops.identity_label", "age Identity Key (masked)"), idInput));
+    grid.appendChild(makeField(tStr("caelcert.sops.format", "Format"), fmtSel));
     card.appendChild(grid);
-    card.appendChild(makeField("Recipient (for New File)", recInput));
+    card.appendChild(makeField(tStr("caelcert.sops.recipient_label", "Recipient(s) (for New File)"), recInput));
 
     const actions = el("div", "row-wrap");
-    actions.appendChild(makeBtn("Open SOPS File…", "btn-primary", () => {
+    actions.appendChild(makeBtn(tStr("caelcert.sops.open_file", "Open SOPS File…"), "btn-primary", () => {
       clearError("sops");
       postIpc({ action: "sops_open_file", identity: idInput.value });
       idInput.value = "";
     }));
-    actions.appendChild(makeBtn("New SOPS Document", "btn-secondary", () => {
+    actions.appendChild(makeBtn(tStr("caelcert.sops.new_doc", "New SOPS Document"), "btn-secondary", () => {
       clearError("sops");
       postIpc({
         action: "sops_create_new",
@@ -836,10 +1065,10 @@
       });
     }));
     if (state.sops) {
-      actions.appendChild(makeBtn("Render Encrypted Preview", "btn-secondary", () => {
+      actions.appendChild(makeBtn(tStr("caelcert.sops.preview_btn", "Render Encrypted Preview"), "btn-secondary", () => {
         postIpc({ action: "sops_render_preview" });
       }));
-      actions.appendChild(makeBtn("Save Re-Encrypted Atomically…", "btn-primary", () => {
+      actions.appendChild(makeBtn(tStr("caelcert.sops.save_btn", "Save Re-Encrypted Atomically…"), "btn-primary", () => {
         postIpc({ action: "sops_save_file" });
       }));
     }
@@ -852,16 +1081,26 @@
       el(
         "div",
         state.sops.mac_valid ? "status-banner ok" : "status-banner err",
-        `Format: ${state.sops.format.toUpperCase()} | MAC: ${state.sops.mac_valid ? "VERIFIED" : "INVALID"} | Recipients: ${state.sops.recipients.join(", ")}`,
+        tStr(
+          "caelcert.sops.status_banner",
+          "Format: {format} | MAC: {mac} | Recipients: {recipients}",
+          {
+            format: state.sops.format.toUpperCase(),
+            mac: state.sops.mac_valid
+              ? tStr("caelcert.common.verified", "VERIFIED")
+              : tStr("caelcert.common.invalid", "INVALID"),
+            recipients: state.sops.recipients.join(", "),
+          },
+        ),
       ),
     );
     const addGrid = el("div", "grid-2");
     const newPath = makeInput("sops-new-path", "text", "db.password");
-    const newVal = makeInput("sops-new-val", "password", "secret value");
-    addGrid.appendChild(makeField("Key Path", newPath));
-    addGrid.appendChild(makeField("Value (masked)", newVal));
+    const newVal = makeInput("sops-new-val", "password", tStr("caelcert.vault.value_placeholder", "secret value"));
+    addGrid.appendChild(makeField(tStr("caelcert.sops.key_path", "Key Path"), newPath));
+    addGrid.appendChild(makeField(tStr("caelcert.vault.value", "Value (masked)"), newVal));
     sc.appendChild(addGrid);
-    sc.appendChild(makeBtn("Add / Set Entry", "btn-secondary", () => {
+    sc.appendChild(makeBtn(tStr("caelcert.sops.add_entry", "Add / Set Entry"), "btn-secondary", () => {
       if (!newPath.value.trim()) return;
       postIpc({
         action: "sops_update_entry",
@@ -884,19 +1123,27 @@
       tr.appendChild(el("td", "mono", state.sopsRevealed[idx] !== undefined ? state.sopsRevealed[idx] : entry.preview));
       const act = el("td", "row-wrap");
       if (entry.encrypted) {
-        act.appendChild(makeBtn(state.sopsRevealed[idx] !== undefined ? "Hide" : "Reveal", "btn-secondary btn-compact", () => {
-          if (state.sopsRevealed[idx] !== undefined) {
-            delete state.sopsRevealed[idx];
-            renderPanel();
-          } else {
-            postIpc({ action: "sops_reveal_entry", index: idx });
-          }
-        }));
+        act.appendChild(
+          makeBtn(
+            state.sopsRevealed[idx] !== undefined
+              ? tStr("caelcert.common.hide", "Hide")
+              : tStr("caelcert.common.reveal", "Reveal"),
+            "btn-secondary btn-compact",
+            () => {
+              if (state.sopsRevealed[idx] !== undefined) {
+                delete state.sopsRevealed[idx];
+                renderPanel();
+              } else {
+                postIpc({ action: "sops_reveal_entry", index: idx });
+              }
+            },
+          ),
+        );
       }
-      act.appendChild(makeBtn("Copy", "btn-secondary btn-compact", () => {
+      act.appendChild(makeBtn(tStr("caelcert.common.copy", "Copy"), "btn-secondary btn-compact", () => {
         postIpc({ action: "sops_copy_entry", index: idx });
       }));
-      act.appendChild(makeBtn("Delete", "btn-danger btn-compact", () => {
+      act.appendChild(makeBtn(tStr("caelcert.common.delete", "Delete"), "btn-danger btn-compact", () => {
         delete state.sopsRevealed[idx];
         postIpc({ action: "sops_delete_entry", index: idx });
       }));
@@ -909,7 +1156,7 @@
 
     if (state.sopsPreview) {
       const pc = el("section", "card");
-      pc.appendChild(el("h3", "card-title", "Encrypted Output Preview"));
+      pc.appendChild(el("h3", "card-title", tStr("caelcert.sops.preview_title", "Encrypted Output Preview")));
       pc.appendChild(el("pre", "code-block", state.sopsPreview));
       root.appendChild(pc);
     }
@@ -918,51 +1165,92 @@
   function renderAgePanel(root) {
     root.appendChild(
       makeHeader(
-        "Pure-Rust age (rage) Encryption Workbench",
-        "Generate x25519 keys, or encrypt/decrypt text and files for age1... recipients, SSH public keys (ssh-ed25519 / ssh-rsa), or scrypt passphrases.",
+        tStr("caelcert.age.title", "Pure-Rust age (rage) Encryption Workbench"),
+        tStr(
+          "caelcert.age.desc",
+          "Generate post-quantum hybrid X-Wing (age1pq1) or classic X25519 (age1) keys, and encrypt/decrypt text and files with age recipients, SSH keys, or scrypt passphrases.",
+        ),
       ),
     );
     const err = makeErrorBanner("age");
     if (err) root.appendChild(err);
 
     const kpCard = el("section", "card");
-    kpCard.appendChild(makeBtn("Generate age Keypair", "btn-secondary", () => {
-      clearError("age");
-      postIpc({ action: "age_generate_keypair" });
-    }));
+    const kpBtns = el("div", "row-wrap");
+    kpBtns.appendChild(
+      makeBtn(tStr("caelcert.age.gen_pq", "Generate PQ Keypair (age1pq1, X-Wing)"), "btn-primary", () => {
+        clearError("age");
+        postIpc({ action: "age_generate_pq_keypair" });
+      }),
+    );
+    kpBtns.appendChild(
+      makeBtn(tStr("caelcert.age.gen_classic", "Generate Classic Keypair (age1, X25519)"), "btn-secondary", () => {
+        clearError("age");
+        postIpc({ action: "age_generate_keypair" });
+      }),
+    );
+    kpCard.appendChild(kpBtns);
     if (state.ageKeypair) {
+      const kindLabel =
+        state.ageKeypair.kind === "pq_mlkem768x25519"
+          ? tStr("caelcert.age.kind_pq", "Post-Quantum Hybrid (ML-KEM-768 + X25519)")
+          : tStr("caelcert.age.kind_classic", "Classic X25519");
       const dl = el("dl", "kv-list");
-      addKv(dl, "Public Recipient", state.ageKeypair.public_key, true);
-      addKv(dl, "Secret Identity", "•••••••••••••••• (use Copy button)", true);
+      addKv(dl, tStr("caelcert.age.kind_label", "Key Type"), kindLabel);
+      addKv(dl, tStr("caelcert.age.pub_label", "Public Recipient"), state.ageKeypair.public_key, true);
+      addKv(
+        dl,
+        tStr("caelcert.age.sec_label", "Secret Identity"),
+        tStr("caelcert.age.sec_masked", "•••••••••••••••• (use Copy button)"),
+        true,
+      );
       kpCard.appendChild(dl);
-      kpCard.appendChild(makeBtn("Copy Secret Key (auto-clear)", "btn-secondary btn-compact", () => {
-        postIpc({ action: "copy_secret", secret: state.ageKeypair.secret_key, label: "age secret key" });
-      }));
+      kpCard.appendChild(
+        makeBtn(tStr("caelcert.age.copy_sec", "Copy Secret Key (auto-clear)"), "btn-secondary btn-compact", () => {
+          postIpc({ action: "copy_secret", secret: state.ageKeypair.secret_key, label: "age secret key" });
+        }),
+      );
     }
     root.appendChild(kpCard);
 
     const card = el("section", "card");
-    const recTa = makeTextarea("age-recipients", "One recipient per line: age1..., ssh-ed25519 ..., or ssh-rsa …", false);
-    const idInput = makeInput("age-identity", "password", "AGE-SECRET-KEY-1... (for decrypt)");
-    const pwInput = makeInput("age-pass", "password", "Optional scrypt passphrase (instead of recipients)");
-    const dataTa = makeTextarea("age-data", "Plaintext to encrypt OR armored age ciphertext to decrypt…", true);
+    const recTa = makeTextarea(
+      "age-recipients",
+      tStr("caelcert.age.recipients_placeholder", "One recipient per line: age1pq1..., age1..., ssh-ed25519 ..., or ssh-rsa …"),
+      false,
+    );
+    const idInput = makeInput(
+      "age-identity",
+      "password",
+      tStr("caelcert.age.identity_placeholder", "AGE-SECRET-KEY-PQ-1... or AGE-SECRET-KEY-1..."),
+    );
+    const pwInput = makeInput(
+      "age-pass",
+      "password",
+      tStr("caelcert.age.pass_placeholder", "Optional scrypt passphrase (instead of recipients)"),
+    );
+    const dataTa = makeTextarea(
+      "age-data",
+      tStr("caelcert.age.data_placeholder", "Plaintext to encrypt OR armored age ciphertext to decrypt…"),
+      true,
+    );
     const armorCb = document.createElement("input");
     armorCb.type = "checkbox";
     armorCb.checked = true;
     const armorLbl = el("label", "alg-check");
     armorLbl.appendChild(armorCb);
-    armorLbl.appendChild(el("span", "", "ASCII Armor (text output)"));
+    armorLbl.appendChild(el("span", "", tStr("caelcert.age.armor_label", "ASCII Armor (text output)")));
 
-    card.appendChild(makeField("Recipients (Encrypt)", recTa));
+    card.appendChild(makeField(tStr("caelcert.age.recipients_label", "Recipients (Encrypt)"), recTa));
     const grid = el("div", "grid-2");
-    grid.appendChild(makeField("Identity Key (Decrypt)", idInput));
-    grid.appendChild(makeField("Passphrase (Encrypt/Decrypt)", pwInput));
+    grid.appendChild(makeField(tStr("caelcert.age.identity_label", "Identity Key (Decrypt)"), idInput));
+    grid.appendChild(makeField(tStr("caelcert.age.pass_label", "Passphrase (Encrypt/Decrypt)"), pwInput));
     card.appendChild(grid);
     card.appendChild(armorLbl);
-    card.appendChild(makeField("Text Scratchpad", dataTa));
+    card.appendChild(makeField(tStr("caelcert.age.data_label", "Text Scratchpad"), dataTa));
 
     const actions = el("div", "row-wrap");
-    actions.appendChild(makeBtn("Encrypt Text", "btn-primary", () => {
+    actions.appendChild(makeBtn(tStr("caelcert.age.encrypt_text", "Encrypt Text"), "btn-primary", () => {
       clearError("age");
       postIpc({
         action: "age_encrypt_text",
@@ -973,13 +1261,13 @@
       });
       pwInput.value = "";
     }));
-    actions.appendChild(makeBtn("Decrypt Text", "btn-secondary", () => {
+    actions.appendChild(makeBtn(tStr("caelcert.age.decrypt_text", "Decrypt Text"), "btn-secondary", () => {
       clearError("age");
       postIpc({ action: "age_decrypt_text", ciphertext: dataTa.value, identity: idInput.value, passphrase: pwInput.value });
       idInput.value = "";
       pwInput.value = "";
     }));
-    actions.appendChild(makeBtn("Encrypt File…", "btn-secondary", () => {
+    actions.appendChild(makeBtn(tStr("caelcert.age.encrypt_file", "Encrypt File…"), "btn-secondary", () => {
       clearError("age");
       postIpc({
         action: "age_encrypt_file",
@@ -989,7 +1277,7 @@
       });
       pwInput.value = "";
     }));
-    actions.appendChild(makeBtn("Decrypt File…", "btn-secondary", () => {
+    actions.appendChild(makeBtn(tStr("caelcert.age.decrypt_file", "Decrypt File…"), "btn-secondary", () => {
       clearError("age");
       postIpc({ action: "age_decrypt_file", identity: idInput.value, passphrase: pwInput.value });
       idInput.value = "";
@@ -999,11 +1287,31 @@
     root.appendChild(card);
 
     if (state.ageFileDone) {
-      root.appendChild(el("div", "status-banner ok", `Saved (${state.ageFileDone.mode}): ${state.ageFileDone.filename}`));
+      root.appendChild(
+        el(
+          "div",
+          "status-banner ok",
+          tStr("caelcert.age.file_saved", "Saved ({mode}): {filename}", {
+            mode: state.ageFileDone.mode,
+            filename: state.ageFileDone.filename,
+          }),
+        ),
+      );
     }
     if (state.ageOutput) {
       const oc = el("section", "card");
-      oc.appendChild(el("h3", "card-title", `Result (${state.ageOutput.mode})${state.ageOutput.lossy_utf8 ? " — lossy UTF-8" : ""}`));
+      oc.appendChild(
+        el(
+          "h3",
+          "card-title",
+          tStr("caelcert.age.result_title", "Result ({mode}){lossy}", {
+            mode: state.ageOutput.mode,
+            lossy: state.ageOutput.lossy_utf8
+              ? tStr("caelcert.age.lossy_suffix", " — lossy UTF-8")
+              : "",
+          }),
+        ),
+      );
       oc.appendChild(el("pre", "code-block", state.ageOutput.output));
       root.appendChild(oc);
     }
@@ -1012,8 +1320,11 @@
   function renderVerifyPanel(root) {
     root.appendChild(
       makeHeader(
-        "Offline Artifact Signature Verifier",
-        "Verify Minisign, OpenSSH SSHSIG, and SLSA / Sigstore bundles strictly offline against local public keys and trusted_root.json.",
+        tStr("caelcert.verify.title", "Offline Artifact Signature Verifier"),
+        tStr(
+          "caelcert.verify.desc",
+          "Verify Minisign (Ed25519 & PQ SLH-DSA-SHA2-128s), OpenSSH SSHSIG, and SLSA / Sigstore bundles strictly offline against local public keys and trusted_root.json.",
+        ),
       ),
     );
     const err = makeErrorBanner("verify");
@@ -1022,7 +1333,11 @@
     const card = el("section", "card");
     const schemeSel = el("select", "field-select");
     schemeSel.id = "verify-scheme";
-    [["minisign", "Minisign (.minisig)"], ["sshsig", "SSH Signature (ssh-keygen -Y)"], ["sigstore", "SLSA / Sigstore Bundle (.sigstore.json)"]].forEach(([v, l]) => {
+    [
+      ["minisign", tStr("caelcert.verify.scheme_minisign", "Minisign (.minisig — Ed25519 / SLH-DSA-SHA2-128s)")],
+      ["sshsig", tStr("caelcert.verify.scheme_sshsig", "SSH Signature (ssh-keygen -Y)")],
+      ["sigstore", tStr("caelcert.verify.scheme_sigstore", "SLSA / Sigstore Bundle (.sigstore.json)")],
+    ].forEach(([v, l]) => {
       const o = el("option", "", l);
       o.value = v;
       schemeSel.appendChild(o);
@@ -1032,22 +1347,34 @@
       state.verifyScheme = schemeSel.value;
       renderPanel();
     });
-    card.appendChild(makeField("Verification Scheme", schemeSel));
+    card.appendChild(makeField(tStr("caelcert.verify.scheme", "Verification Scheme"), schemeSel));
 
-    const artTa = makeTextarea("verify-artifact", "Artifact text (or use 'Verify Local File…' below)…", false);
-    card.appendChild(makeField("Artifact Content (Text Mode)", artTa));
+    const artTa = makeTextarea(
+      "verify-artifact",
+      tStr("caelcert.verify.artifact_placeholder", "Artifact text (or use 'Verify Local File…' below)…"),
+      false,
+    );
+    card.appendChild(makeField(tStr("caelcert.verify.artifact_label", "Artifact Content (Text Mode)"), artTa));
 
     if (state.verifyScheme === "minisign") {
-      const pk = makeInput("verify-ms-pk", "text", "untrusted comment: ...\nRW...");
-      const sig = makeTextarea("verify-ms-sig", "Paste .minisig contents…", false);
-      card.appendChild(makeField("Minisign Public Key", pk));
-      card.appendChild(makeField("Minisign Signature", sig));
+      const pk = makeInput(
+        "verify-ms-pk",
+        "text",
+        tStr("caelcert.verify.ms_pk_placeholder", "untrusted comment: ...\nRW... or U0w..."),
+      );
+      const sig = makeTextarea(
+        "verify-ms-sig",
+        tStr("caelcert.verify.ms_sig_placeholder", "Paste .minisig contents…"),
+        false,
+      );
+      card.appendChild(makeField(tStr("caelcert.verify.ms_pk", "Minisign Public Key"), pk));
+      card.appendChild(makeField(tStr("caelcert.verify.ms_sig", "Minisign Signature"), sig));
       const actions = el("div", "row-wrap");
-      actions.appendChild(makeBtn("Verify Text", "btn-primary", () => {
+      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_text", "Verify Text"), "btn-primary", () => {
         clearError("verify");
         postIpc({ action: "verify_minisign", artifact_text: artTa.value, use_file: false, pubkey: pk.value, signature: sig.value });
       }));
-      actions.appendChild(makeBtn("Verify Local File…", "btn-secondary", () => {
+      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_file", "Verify Local File…"), "btn-secondary", () => {
         clearError("verify");
         postIpc({ action: "verify_minisign", use_file: true, pubkey: pk.value, signature: sig.value });
       }));
@@ -1056,30 +1383,38 @@
       const pk = makeInput("verify-ssh-pk", "text", "ssh-ed25519 AAAA...");
       const ns = makeInput("verify-ssh-ns", "text", "file", "file");
       const sig = makeTextarea("verify-ssh-sig", "-----BEGIN SSH SIGNATURE-----", false);
-      card.appendChild(makeField("Allowed OpenSSH Public Key", pk));
-      card.appendChild(makeField("Expected Namespace", ns));
-      card.appendChild(makeField("SSH Signature PEM", sig));
+      card.appendChild(makeField(tStr("caelcert.verify.ssh_pk", "Allowed OpenSSH Public Key"), pk));
+      card.appendChild(makeField(tStr("caelcert.verify.ssh_ns", "Expected Namespace"), ns));
+      card.appendChild(makeField(tStr("caelcert.verify.ssh_sig", "SSH Signature PEM"), sig));
       const actions = el("div", "row-wrap");
-      actions.appendChild(makeBtn("Verify Text", "btn-primary", () => {
+      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_text", "Verify Text"), "btn-primary", () => {
         clearError("verify");
         postIpc({ action: "verify_sshsig", artifact_text: artTa.value, use_file: false, pubkey: pk.value, namespace: ns.value, signature_pem: sig.value });
       }));
-      actions.appendChild(makeBtn("Verify Local File…", "btn-secondary", () => {
+      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_file", "Verify Local File…"), "btn-secondary", () => {
         clearError("verify");
         postIpc({ action: "verify_sshsig", use_file: true, pubkey: pk.value, namespace: ns.value, signature_pem: sig.value });
       }));
       card.appendChild(actions);
     } else {
-      const bundleTa = makeTextarea("verify-sg-bundle", "Paste .sigstore.json bundle…", true);
-      const rootTa = makeTextarea("verify-sg-root", "Paste local trusted_root.json…", true);
-      card.appendChild(makeField("Sigstore Bundle JSON", bundleTa));
-      card.appendChild(makeField("Local trusted_root.json", rootTa));
+      const bundleTa = makeTextarea(
+        "verify-sg-bundle",
+        tStr("caelcert.verify.sg_bundle_placeholder", "Paste .sigstore.json bundle…"),
+        true,
+      );
+      const rootTa = makeTextarea(
+        "verify-sg-root",
+        tStr("caelcert.verify.sg_root_placeholder", "Paste local trusted_root.json…"),
+        true,
+      );
+      card.appendChild(makeField(tStr("caelcert.verify.sg_bundle", "Sigstore Bundle JSON"), bundleTa));
+      card.appendChild(makeField(tStr("caelcert.verify.sg_root", "Local trusted_root.json"), rootTa));
       const actions = el("div", "row-wrap");
-      actions.appendChild(makeBtn("Verify Text", "btn-primary", () => {
+      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_text", "Verify Text"), "btn-primary", () => {
         clearError("verify");
         postIpc({ action: "verify_sigstore", artifact_text: artTa.value, use_file: false, bundle_json: bundleTa.value, trusted_root_json: rootTa.value });
       }));
-      actions.appendChild(makeBtn("Verify Local File…", "btn-secondary", () => {
+      actions.appendChild(makeBtn(tStr("caelcert.verify.verify_file", "Verify Local File…"), "btn-secondary", () => {
         clearError("verify");
         postIpc({ action: "verify_sigstore", use_file: true, bundle_json: bundleTa.value, trusted_root_json: rootTa.value });
       }));
@@ -1093,18 +1428,32 @@
       el(
         "div",
         rep.valid ? "status-banner ok" : "status-banner err",
-        `${rep.scheme}: ${rep.valid ? "VERIFIED" : rep.error || "FAILED"}${rep.signer ? ` — ${rep.signer}` : ""}`,
+        `${rep.scheme}: ${
+          rep.valid
+            ? tStr("caelcert.common.verified", "VERIFIED")
+            : rep.error || tStr("caelcert.common.failed", "FAILED")
+        }${rep.signer ? ` — ${rep.signer}` : ""}`,
       ),
     );
     if (rep.trusted_comment) {
-      root.appendChild(el("div", "status-banner", `Trusted comment: ${rep.trusted_comment}`));
+      root.appendChild(
+        el(
+          "div",
+          "status-banner",
+          tStr("caelcert.verify.trusted_comment", "Trusted comment: {comment}", {
+            comment: rep.trusted_comment,
+          }),
+        ),
+      );
     }
     const tbl = el("table", "data-table");
     const tbody = el("tbody");
     rep.checks.forEach((c) => {
       const tr = el("tr");
       tr.appendChild(el("td", "mono", c.name));
-      tr.appendChild(el("td", "", c.passed ? "PASS" : "FAIL"));
+      tr.appendChild(
+        el("td", "", c.passed ? tStr("caelcert.common.pass", "PASS") : tStr("caelcert.common.fail", "FAIL")),
+      );
       tr.appendChild(el("td", "", c.detail));
       tbody.appendChild(tr);
     });
@@ -1117,8 +1466,11 @@
   function renderCodecsPanel(root) {
     root.appendChild(
       makeHeader(
-        "Offline Codec & Hash Scratchpad",
-        "Encode/decode Base64, Base64URL, hex, URL-encoding, and compute SHA-256, SHA-512, and BLAKE3 digests strictly offline.",
+        tStr("caelcert.codecs.title", "Offline Codec & Hash Scratchpad"),
+        tStr(
+          "caelcert.codecs.desc",
+          "Encode/decode Base64, Base64URL, hex, URL-encoding, and compute SHA-256, SHA-512, and BLAKE3 digests strictly offline.",
+        ),
       ),
     );
     const err = makeErrorBanner("codecs");
@@ -1128,24 +1480,28 @@
     const opSel = el("select", "field-select");
     opSel.id = "codec-op";
     [
-      ["hash", "Hash Only (SHA-256 / SHA-512 / BLAKE3)"],
-      ["b64_encode", "Base64 Encode"],
-      ["b64_decode", "Base64 Decode"],
-      ["b64url_encode", "Base64URL Encode"],
-      ["b64url_decode", "Base64URL Decode"],
-      ["hex_encode", "Hex Encode"],
-      ["hex_decode", "Hex Decode"],
-      ["url_encode", "URL Encode"],
-      ["url_decode", "URL Decode"],
+      ["hash", tStr("caelcert.codecs.op_hash", "Hash Only (SHA-256 / SHA-512 / BLAKE3)")],
+      ["b64_encode", tStr("caelcert.codecs.op_b64_encode", "Base64 Encode")],
+      ["b64_decode", tStr("caelcert.codecs.op_b64_decode", "Base64 Decode")],
+      ["b64url_encode", tStr("caelcert.codecs.op_b64url_encode", "Base64URL Encode")],
+      ["b64url_decode", tStr("caelcert.codecs.op_b64url_decode", "Base64URL Decode")],
+      ["hex_encode", tStr("caelcert.codecs.op_hex_encode", "Hex Encode")],
+      ["hex_decode", tStr("caelcert.codecs.op_hex_decode", "Hex Decode")],
+      ["url_encode", tStr("caelcert.codecs.op_url_encode", "URL Encode")],
+      ["url_decode", tStr("caelcert.codecs.op_url_decode", "URL Decode")],
     ].forEach(([v, l]) => {
       const o = el("option", "", l);
       o.value = v;
       opSel.appendChild(o);
     });
-    const inputTa = makeTextarea("codec-input", "Enter text or encoded payload…", true);
-    card.appendChild(makeField("Operation", opSel));
-    card.appendChild(makeField("Input", inputTa));
-    card.appendChild(makeBtn("Run", "btn-primary", () => {
+    const inputTa = makeTextarea(
+      "codec-input",
+      tStr("caelcert.codecs.input_placeholder", "Enter text or encoded payload…"),
+      true,
+    );
+    card.appendChild(makeField(tStr("caelcert.codecs.operation", "Operation"), opSel));
+    card.appendChild(makeField(tStr("caelcert.codecs.input", "Input"), inputTa));
+    card.appendChild(makeBtn(tStr("caelcert.codecs.run", "Run"), "btn-primary", () => {
       clearError("codecs");
       postIpc({ action: "run_codec", operation: opSel.value, input: inputTa.value });
     }));
@@ -1154,7 +1510,16 @@
     const res = state.codecResult;
     if (!res) return;
     const oc = el("section", "card");
-    oc.appendChild(el("h3", "card-title", `Output (${res.output_bytes} byte(s))${res.lossy_utf8 ? " — binary/lossy UTF-8" : ""}`));
+    oc.appendChild(
+      el(
+        "h3",
+        "card-title",
+        tStr("caelcert.codecs.output_title", "Output ({bytes} byte(s)){lossy}", {
+          bytes: res.output_bytes,
+          lossy: res.lossy_utf8 ? tStr("caelcert.codecs.lossy_suffix", " — binary/lossy UTF-8") : "",
+        }),
+      ),
+    );
     oc.appendChild(el("pre", "code-block", res.output));
     const dl = el("dl", "kv-list");
     addKv(dl, "SHA-256", res.sha256, true);
@@ -1477,12 +1842,12 @@
       },
       {
         id: "security",
-        label: "Security",
+        label: tStr("caelcert.prefs.security", "Security"),
         render: (panel) => {
           panel.textContent = "";
-          panel.appendChild(el("h3", "prefs-section-title", "Clipboard Hygiene"));
+          panel.appendChild(el("h3", "prefs-section-title", tStr("caelcert.prefs.clipboard_hygiene", "Clipboard Hygiene")));
           const row = el("div", "prefs-row");
-          const lbl = el("label", "prefs-row-label", "Auto-Clear Secret Clipboard (seconds)");
+          const lbl = el("label", "prefs-row-label", tStr("caelcert.prefs.clipboard_secs", "Auto-Clear Secret Clipboard (seconds)"));
           lbl.htmlFor = "pref-clip-secs";
           const inp = makeInput("pref-clip-secs", "number", "30", state.config.clipboard_clear_secs || 30);
           inp.min = "5";
@@ -1552,31 +1917,31 @@
       getItems: () => [
         ...TOOLS.map((t) => ({
           mode: "commands",
-          badge: "Tool",
-          title: t.label,
+          badge: tStr("caelcert.palette.tool_badge", "Tool"),
+          title: toolLabel(t),
           run: () => selectTab(t.id),
         })),
         {
           mode: "commands",
-          badge: "Cmd",
+          badge: tStr("caelcert.palette.cmd_badge", "Cmd"),
           title: tStr("common.prefs.title", "Preferences"),
           run: () => openPrefs("appearance"),
         },
         {
           mode: "commands",
-          badge: "Cmd",
+          badge: tStr("caelcert.palette.cmd_badge", "Cmd"),
           title: tStr("common.toolbar.theme_cycle_title", "Cycle Theme"),
           run: () => postIpc({ action: "cycle_theme_mode" }),
         },
         {
           mode: "commands",
-          badge: "Cmd",
-          title: "Clear Secret Clipboard",
+          badge: tStr("caelcert.palette.cmd_badge", "Cmd"),
+          title: tStr("caelcert.palette.clear_clip", "Clear Secret Clipboard"),
           run: () => postIpc({ action: "clear_clipboard_now" }),
         },
         {
           mode: "commands",
-          badge: "Cmd",
+          badge: tStr("caelcert.palette.cmd_badge", "Cmd"),
           title: tStr("common.toolbar.about", "About"),
           run: openAbout,
         },
@@ -1649,8 +2014,10 @@
           document.documentElement.lang = I18n.getLocale();
           document.documentElement.dir = I18n.getDir();
           I18n.applyDom(document);
+          renderNav();
           renderToolbar();
           renderStatusBar();
+          renderPanel();
           const prefsModal = document.getElementById("prefs-modal");
           if (prefsModal && !prefsModal.classList.contains("hidden")) {
             const activeTabBtn = prefsModal.querySelector(".prefs-nav-btn[aria-current='page'], .prefs-nav-btn.active");
@@ -1714,7 +2081,12 @@
         break;
       case "vault_imported":
         state.vaultImported = msg.report;
-        UI?.showToast?.(`Imported ${msg.report.entries.length} key(s) into '${msg.profile}'.`);
+        UI?.showToast?.(
+          tStr("caelcert.vault.imported_toast", "Imported {count} key(s) into '{profile}'.", {
+            count: msg.report.entries.length,
+            profile: msg.profile,
+          }),
+        );
         break;
       case "vault_diff":
         clearError("vault");

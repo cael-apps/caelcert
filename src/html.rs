@@ -104,6 +104,8 @@ pub fn build_index_html(
     let find_aria = t("caelcert.a11y.find_bar");
     let close_label = t("common.dialog.close");
     let sidebar_title = t("caelcert.sidebar.title");
+    let nav_aria = t("caelcert.sidebar.nav_aria");
+    let clear_clip = t("caelcert.sidebar.clear_clipboard");
 
     format!(
         r#"<!doctype html>
@@ -132,13 +134,9 @@ pub fn build_index_html(
 
   <div id="workspace" class="workspace">
     <aside id="sidebar" class="sidebar" aria-label="{sidebar_title}">
-      <div class="offline-badge">
-        <span class="badge-dot" aria-hidden="true"></span>
-        <span>Strictly Offline</span>
-      </div>
-      <nav id="tool-nav" class="tool-nav" role="tablist" aria-orientation="vertical" aria-label="CaelCert tools"></nav>
+      <nav id="tool-nav" class="tool-nav" role="tablist" aria-orientation="vertical" aria-label="{nav_aria}" data-i18n-aria-label="caelcert.sidebar.nav_aria"></nav>
       <div class="sidebar-footer">
-        <button id="btn-clear-clip" class="btn-secondary btn-compact" type="button">Clear Clipboard</button>
+        <button id="btn-clear-clip" class="btn-secondary btn-compact" type="button" data-i18n="caelcert.sidebar.clear_clipboard">{clear_clip}</button>
       </div>
     </aside>
 

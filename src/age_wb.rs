@@ -13,6 +13,7 @@ pub const MAX_SCRYPT_WORK_FACTOR: u8 = 20;
 
 #[derive(Debug, Serialize)]
 pub struct AgeKeypair {
+    pub kind: String,
     pub public_key: String,
     pub secret_key: String,
 }
@@ -23,6 +24,18 @@ pub fn generate_age_keypair() -> AgeKeypair {
     let public_key = identity.to_public().to_string();
     let secret = identity.to_string();
     AgeKeypair {
+        kind: "classic_x25519".to_string(),
+        public_key,
+        secret_key: secret.expose_secret().to_string(),
+    }
+}
+
+pub fn generate_age_pq_keypair() -> AgeKeypair {
+    let identity = age::pq::Identity::generate();
+    let public_key = identity.to_public().to_string();
+    let secret = identity.to_string();
+    AgeKeypair {
+        kind: "pq_mlkem768x25519".to_string(),
         public_key,
         secret_key: secret.expose_secret().to_string(),
     }
@@ -80,6 +93,12 @@ pub fn parse_age_recipient(raw: &str) -> Result<Box<dyn Recipient + Send>, Strin
     if trimmed.is_empty() {
         return Err("Recipient cannot be empty.".to_string());
     }
+    if trimmed.starts_with("age1pq1") {
+        let r = age::pq::Recipient::from_str(trimmed).map_err(|_| {
+            format!("Invalid age post-quantum (ML-KEM-768 + X25519) recipient '{trimmed}'.")
+        })?;
+        return Ok(Box::new(r));
+    }
     if trimmed.starts_with("age1") {
         #[allow(deprecated)]
         let r = age::x25519::Recipient::from_str(trimmed)
@@ -93,7 +112,10 @@ pub fn parse_age_recipient(raw: &str) -> Result<Box<dyn Recipient + Send>, Strin
         })?;
         return Ok(Box::new(r));
     }
-    Err("Unsupported recipient format (expected age1..., ssh-ed25519, or ssh-rsa).".to_string())
+    Err(
+        "Unsupported recipient format (expected age1pq1..., age1..., ssh-ed25519, or ssh-rsa)."
+            .to_string(),
+    )
 }
 
 pub fn parse_age_identity(raw: &str) -> Result<Box<dyn Identity>, String> {
@@ -103,6 +125,11 @@ pub fn parse_age_identity(raw: &str) -> Result<Box<dyn Identity>, String> {
     }
     if trimmed.len() > 64 * 1024 {
         return Err("Identity key exceeds maximum size (64 KiB).".to_string());
+    }
+    if trimmed.starts_with("AGE-SECRET-KEY-PQ-1") {
+        let id = age::pq::Identity::from_str(trimmed)
+            .map_err(|_| "Invalid age post-quantum secret identity.".to_string())?;
+        return Ok(Box::new(id));
     }
     if trimmed.starts_with("AGE-SECRET-KEY-1") {
         let id = age::x25519::Identity::from_str(trimmed)
@@ -116,7 +143,7 @@ pub fn parse_age_identity(raw: &str) -> Result<Box<dyn Identity>, String> {
         return Ok(Box::new(id));
     }
     Err(
-        "Unsupported identity format (expected AGE-SECRET-KEY-1... or SSH private key)."
+        "Unsupported identity format (expected AGE-SECRET-KEY-PQ-1..., AGE-SECRET-KEY-1..., or SSH private key)."
             .to_string(),
     )
 }

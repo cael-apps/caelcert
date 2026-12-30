@@ -26,7 +26,10 @@ use cael_shell::webview::{
 use cael_shell::window::{
     build_zero_flash_window, toggle_always_on_top, window_hwnd, ZeroFlashWindowOptions,
 };
-use caelcert::age_wb::{decrypt_bytes, encrypt_bytes, generate_age_keypair, MAX_AGE_INPUT_BYTES};
+use caelcert::age_wb::{
+    decrypt_bytes, encrypt_bytes, generate_age_keypair, generate_age_pq_keypair,
+    MAX_AGE_INPUT_BYTES,
+};
 use caelcert::clipboard::SecretClipboard;
 use caelcert::codecs::run_codec;
 use caelcert::config::{
@@ -1214,6 +1217,10 @@ fn main() {
                         // --- Pure-Rust age Workbench ---
                         IpcRequest::AgeGenerateKeypair => {
                             let keypair = generate_age_keypair();
+                            push_msg(wv, &ServerMessage::AgeKeypairGenerated { keypair });
+                        }
+                        IpcRequest::AgeGeneratePqKeypair => {
+                            let keypair = generate_age_pq_keypair();
                             push_msg(wv, &ServerMessage::AgeKeypairGenerated { keypair });
                         }
                         IpcRequest::AgeEncryptText {

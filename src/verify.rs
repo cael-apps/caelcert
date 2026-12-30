@@ -35,17 +35,35 @@ pub struct VerifyReport {
     pub error: Option<String>,
 }
 
+fn detect_minisign_scheme(pubkey_text: &str) -> String {
+    let key_line = pubkey_text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("untrusted comment:"))
+        .unwrap_or("");
+    if key_line.starts_with("U0w") {
+        "Minisign — SLH-DSA-SHA2-128s (Post-Quantum)".to_string()
+    } else if key_line.starts_with("RW") || key_line.starts_with("RU") {
+        "Minisign — Ed25519".to_string()
+    } else {
+        "Minisign".to_string()
+    }
+}
+
 pub fn verify_minisign(
     artifact_bytes: &[u8],
     pubkey_text: &str,
     signature_text: &str,
 ) -> VerifyReport {
     let mut checks = Vec::new();
-    let pk = match MinisignPubKey::decode(pubkey_text.trim()) {
+    let scheme = detect_minisign_scheme(pubkey_text);
+    let pk = match MinisignPubKey::decode(pubkey_text.trim())
+        .or_else(|_| MinisignPubKey::from_base64(pubkey_text.trim()))
+    {
         Ok(k) => k,
         Err(e) => {
             return VerifyReport {
-                scheme: "Minisign".to_string(),
+                scheme,
                 valid: false,
                 signer: None,
                 trusted_comment: None,
@@ -58,7 +76,7 @@ pub fn verify_minisign(
         Ok(s) => s,
         Err(e) => {
             return VerifyReport {
-                scheme: "Minisign".to_string(),
+                scheme,
                 valid: false,
                 signer: None,
                 trusted_comment: None,
@@ -73,10 +91,10 @@ pub fn verify_minisign(
             checks.push(CheckItem {
                 name: "minisign_signature".to_string(),
                 passed: true,
-                detail: "Signature and global trusted comment verified.".to_string(),
+                detail: format!("Signature and global trusted comment verified ({scheme})."),
             });
             VerifyReport {
-                scheme: "Minisign".to_string(),
+                scheme,
                 valid: true,
                 signer: None,
                 trusted_comment,
@@ -91,7 +109,7 @@ pub fn verify_minisign(
                 detail: format!("Verification failed: {e}"),
             });
             VerifyReport {
-                scheme: "Minisign".to_string(),
+                scheme,
                 valid: false,
                 signer: None,
                 trusted_comment,
@@ -384,6 +402,476 @@ fn extract_leaf_cert_der(bundle: &Value) -> Result<Vec<u8>, String> {
     Err("Bundle missing signing certificate in verificationMaterial.".to_string())
 }
 
+fn extract_bundle_intermediates(bundle: &Value) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    if let Some(arr) = bundle
+        .get("verificationMaterial")
+        .and_then(|v| v.get("x509CertificateChain"))
+        .and_then(|c| c.get("certificates"))
+        .and_then(Value::as_array)
+    {
+        for item in arr.iter().skip(1).take(8) {
+            if let Some(b64) = item.get("rawBytes").and_then(Value::as_str) {
+                if let Ok(der) = STANDARD.decode(b64) {
+                    out.push(der);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn decode_der_or_pem_cert(b64: &str) -> Option<Vec<u8>> {
+    let raw = STANDARD.decode(b64.trim()).ok()?;
+    if raw.starts_with(b"-----BEGIN ") {
+        parse_x509_pem(&raw).ok().map(|(_, pem)| pem.contents)
+    } else {
+        Some(raw)
+    }
+}
+
+fn extract_fulcio_ext_string(raw: &[u8]) -> Option<String> {
+    // Fulcio v1 (1.3.6.1.4.1.57264.1.1) stores raw UTF-8; v2 (.1.8) stores DER UTF8String/IA5String.
+    let slice = if raw.len() >= 2 && matches!(raw[0], 0x0C | 0x16) {
+        if (raw[1] & 0x80) == 0 && raw.len() >= 2 + raw[1] as usize {
+            &raw[2..2 + raw[1] as usize]
+        } else if raw[1] == 0x81 && raw.len() >= 3 {
+            let len = raw[2] as usize;
+            if raw.len() >= 3 + len {
+                &raw[3..3 + len]
+            } else {
+                raw
+            }
+        } else {
+            raw
+        }
+    } else {
+        raw
+    };
+    let s = std::str::from_utf8(slice).ok()?;
+    let clean = cael_core::util::strip_bidi_controls(s.trim());
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn extract_fulcio_signer_identity(leaf_cert: &X509Certificate<'_>) -> Option<String> {
+    let mut oidc_issuer: Option<String> = None;
+    let mut san_id: Option<String> = None;
+
+    for ext in leaf_cert.extensions() {
+        let oid = ext.oid.to_id_string();
+        if oid == "1.3.6.1.4.1.57264.1.8"
+            || (oid == "1.3.6.1.4.1.57264.1.1" && oidc_issuer.is_none())
+        {
+            oidc_issuer = extract_fulcio_ext_string(ext.value);
+        } else if let ParsedExtension::SubjectAlternativeName(san) = ext.parsed_extension() {
+            for name in &san.general_names {
+                match name {
+                    x509_parser::extensions::GeneralName::URI(u) if san_id.is_none() => {
+                        san_id = Some(cael_core::util::strip_bidi_controls(u));
+                    }
+                    x509_parser::extensions::GeneralName::RFC822Name(e) if san_id.is_none() => {
+                        san_id = Some(cael_core::util::strip_bidi_controls(e));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let base = san_id
+        .unwrap_or_else(|| cael_core::util::strip_bidi_controls(&leaf_cert.subject().to_string()));
+    match oidc_issuer {
+        Some(iss) => Some(format!("{base} (issuer={iss})")),
+        None => Some(base),
+    }
+}
+
+fn verify_cert_chain_multihop(
+    leaf_der: &[u8],
+    leaf_cert: &X509Certificate<'_>,
+    bundle_intermediates: &[Vec<u8>],
+    trusted_ca_ders: &[Vec<u8>],
+    check_time: i64,
+) -> (bool, String) {
+    const MAX_HOPS: usize = 8;
+
+    let mut anchors: Vec<X509Certificate<'_>> = Vec::new();
+    let mut intermediates: Vec<Vec<u8>> = bundle_intermediates.to_vec();
+    for der in trusted_ca_ders {
+        if let Ok((_, cert)) = X509Certificate::from_der(der) {
+            let is_ca = cert.extensions().iter().any(
+                |ext| matches!(ext.parsed_extension(), ParsedExtension::BasicConstraints(bc) if bc.ca),
+            );
+            if !is_ca {
+                continue;
+            }
+            if cert.subject() == cert.issuer()
+                && cert.verify_signature(Some(cert.public_key())).is_ok()
+            {
+                anchors.push(cert);
+            } else {
+                intermediates.push(der.clone());
+            }
+        }
+    }
+
+    // Track current cert DER bytes we own so we never borrow across iterations.
+    let mut cur_der = leaf_der.to_vec();
+    let mut visited_ders: Vec<Vec<u8>> = vec![leaf_der.to_vec()];
+    let _ = leaf_cert;
+
+    for hop in 0..MAX_HOPS {
+        let Ok((_, cur)) = X509Certificate::from_der(&cur_der) else {
+            return (
+                false,
+                "Malformed certificate encountered while walking chain.".to_string(),
+            );
+        };
+        let nb = cur.validity().not_before.timestamp();
+        let na = cur.validity().not_after.timestamp();
+        if check_time < nb || check_time > na {
+            return (
+                false,
+                format!(
+                    "Certificate '{}' was expired or not yet valid at epoch {check_time}.",
+                    cur.subject()
+                ),
+            );
+        }
+
+        // First try matching a trust anchor directly.
+        for anchor in &anchors {
+            if cur.issuer() != anchor.subject() {
+                continue;
+            }
+            let anb = anchor.validity().not_before.timestamp();
+            let ana = anchor.validity().not_after.timestamp();
+            if cur.verify_signature(Some(anchor.public_key())).is_ok() {
+                if check_time < anb || check_time > ana {
+                    return (
+                        false,
+                        format!(
+                            "Trusted root CA '{}' was expired or not yet valid at epoch {check_time}.",
+                            anchor.subject()
+                        ),
+                    );
+                }
+                return (
+                    true,
+                    format!(
+                        "Verified {}-hop chain to trusted CA '{}' at epoch {check_time}.",
+                        hop + 1,
+                        anchor.subject()
+                    ),
+                );
+            }
+        }
+
+        // Otherwise advance through an intermediate CA cert.
+        let mut next_der = None;
+        for cand_der in &intermediates {
+            if visited_ders.iter().any(|v| v == cand_der) {
+                continue;
+            }
+            let Ok((_, cand)) = X509Certificate::from_der(cand_der) else {
+                continue;
+            };
+            let bc_opt = cand
+                .extensions()
+                .iter()
+                .find_map(|ext| match ext.parsed_extension() {
+                    ParsedExtension::BasicConstraints(bc) if bc.ca => Some(bc),
+                    _ => None,
+                });
+            let Some(bc) = bc_opt else {
+                continue;
+            };
+            if bc
+                .path_len_constraint
+                .is_some_and(|max_len| hop > max_len as usize)
+            {
+                continue;
+            }
+            if cur.issuer() != cand.subject() {
+                continue;
+            }
+            if cur.verify_signature(Some(cand.public_key())).is_ok() {
+                next_der = Some(cand_der.clone());
+                break;
+            }
+        }
+        if let Some(nd) = next_der {
+            visited_ders.push(nd.clone());
+            cur_der = nd;
+        } else {
+            return (
+                false,
+                "Signing certificate chain does not terminate at any CA in trusted_root.json."
+                    .to_string(),
+            );
+        }
+    }
+
+    (
+        false,
+        format!("Certificate chain exceeded maximum depth ({MAX_HOPS} hops)."),
+    )
+}
+
+fn verify_rekor_body_binding(
+    body_bytes: &[u8],
+    leaf_der: &[u8],
+    bundle: &Value,
+    artifact_sha256_hex: &str,
+) -> (bool, String) {
+    let body_json: Value = match serde_json::from_slice(body_bytes) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                false,
+                "Rekor canonicalizedBody is not valid JSON.".to_string(),
+            );
+        }
+    };
+    let kind = body_json.get("kind").and_then(Value::as_str).unwrap_or("");
+    let Some(spec) = body_json.get("spec") else {
+        return (false, "Rekor entry missing 'spec' field.".to_string());
+    };
+
+    match kind {
+        "hashedrekord" => {
+            let rekor_cert = spec
+                .get("signature")
+                .and_then(|s| s.get("publicKey"))
+                .and_then(|p| p.get("content"))
+                .and_then(Value::as_str)
+                .and_then(decode_der_or_pem_cert);
+            let Some(cert_bytes) = rekor_cert else {
+                return (
+                    false,
+                    "Rekor hashedrekord missing signature.publicKey.content.".to_string(),
+                );
+            };
+            if !bool::from(cert_bytes.as_slice().ct_eq(leaf_der)) {
+                return (
+                    false,
+                    "Rekor hashedrekord certificate does not match bundle leaf certificate."
+                        .to_string(),
+                );
+            }
+            let rekor_sig = spec
+                .get("signature")
+                .and_then(|s| s.get("content"))
+                .and_then(Value::as_str)
+                .and_then(|b| STANDARD.decode(b.trim()).ok())
+                .unwrap_or_default();
+            let bundle_sig = bundle
+                .get("messageSignature")
+                .and_then(|m| m.get("signature"))
+                .and_then(Value::as_str)
+                .and_then(|b| STANDARD.decode(b.trim()).ok())
+                .unwrap_or_default();
+            if rekor_sig.is_empty()
+                || !bool::from(rekor_sig.as_slice().ct_eq(bundle_sig.as_slice()))
+            {
+                return (
+                    false,
+                    "Rekor hashedrekord signature does not match bundle messageSignature."
+                        .to_string(),
+                );
+            }
+            let rekor_hash = spec
+                .get("data")
+                .and_then(|d| d.get("hash"))
+                .and_then(|h| h.get("value"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let expected_hash = artifact_sha256_hex.to_ascii_lowercase();
+            if !bool::from(rekor_hash.as_bytes().ct_eq(expected_hash.as_bytes())) {
+                return (
+                    false,
+                    "Rekor hashedrekord data hash does not match artifact SHA-256.".to_string(),
+                );
+            }
+            (
+                true,
+                "Rekor hashedrekord bound to bundle leaf cert, signature, and artifact hash."
+                    .to_string(),
+            )
+        }
+        "dsse" => {
+            let Some(dsse) = bundle.get("dsseEnvelope") else {
+                return (
+                    false,
+                    "Rekor entry kind is 'dsse' but bundle lacks dsseEnvelope.".to_string(),
+                );
+            };
+            let rekor_sig_obj = spec
+                .get("signatures")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first());
+            let Some(cert_bytes) = rekor_sig_obj
+                .and_then(|s| s.get("verifier"))
+                .and_then(Value::as_str)
+                .and_then(decode_der_or_pem_cert)
+            else {
+                return (false, "Rekor dsse entry missing verifier cert.".to_string());
+            };
+            if !bool::from(cert_bytes.as_slice().ct_eq(leaf_der)) {
+                return (
+                    false,
+                    "Rekor dsse verifier certificate does not match bundle leaf certificate."
+                        .to_string(),
+                );
+            }
+            let rekor_sig = rekor_sig_obj
+                .and_then(|s| s.get("signature"))
+                .and_then(Value::as_str)
+                .and_then(|b| STANDARD.decode(b.trim()).ok())
+                .unwrap_or_default();
+            let bundle_sig = dsse
+                .get("signatures")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(|s| s.get("sig"))
+                .and_then(Value::as_str)
+                .and_then(|b| STANDARD.decode(b.trim()).ok())
+                .unwrap_or_default();
+            if rekor_sig.is_empty()
+                || !bool::from(rekor_sig.as_slice().ct_eq(bundle_sig.as_slice()))
+            {
+                return (
+                    false,
+                    "Rekor dsse signature does not match bundle dsseEnvelope signature."
+                        .to_string(),
+                );
+            }
+            let payload_bytes = dsse
+                .get("payload")
+                .and_then(Value::as_str)
+                .and_then(|b| STANDARD.decode(b.trim()).ok())
+                .unwrap_or_default();
+            let actual_payload_hash = hex::encode(Sha256::digest(&payload_bytes));
+            let rekor_payload_hash = spec
+                .get("payloadHash")
+                .and_then(|h| h.get("value"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !bool::from(
+                rekor_payload_hash
+                    .as_bytes()
+                    .ct_eq(actual_payload_hash.as_bytes()),
+            ) {
+                return (
+                    false,
+                    "Rekor dsse payloadHash does not match bundle dsseEnvelope payload."
+                        .to_string(),
+                );
+            }
+            (
+                true,
+                "Rekor dsse entry bound to bundle leaf cert, signature, and payloadHash."
+                    .to_string(),
+            )
+        }
+        "intoto" => {
+            let Some(dsse) = bundle.get("dsseEnvelope") else {
+                return (
+                    false,
+                    "Rekor entry kind is 'intoto' but bundle lacks dsseEnvelope.".to_string(),
+                );
+            };
+            let env_sig = spec
+                .get("content")
+                .and_then(|c| c.get("envelope"))
+                .and_then(|e| e.get("signatures"))
+                .and_then(Value::as_array)
+                .and_then(|a| a.first());
+            let Some(cert_bytes) = env_sig
+                .and_then(|s| s.get("publicKey"))
+                .and_then(Value::as_str)
+                .and_then(decode_der_or_pem_cert)
+            else {
+                return (
+                    false,
+                    "Rekor intoto entry missing envelope publicKey.".to_string(),
+                );
+            };
+            if !bool::from(cert_bytes.as_slice().ct_eq(leaf_der)) {
+                return (
+                    false,
+                    "Rekor intoto publicKey does not match bundle leaf certificate.".to_string(),
+                );
+            }
+            let rekor_sig = env_sig
+                .and_then(|s| s.get("sig"))
+                .and_then(Value::as_str)
+                .and_then(|b| STANDARD.decode(b.trim()).ok())
+                .unwrap_or_default();
+            let bundle_sig = dsse
+                .get("signatures")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(|s| s.get("sig"))
+                .and_then(Value::as_str)
+                .and_then(|b| STANDARD.decode(b.trim()).ok())
+                .unwrap_or_default();
+            if rekor_sig.is_empty()
+                || !bool::from(rekor_sig.as_slice().ct_eq(bundle_sig.as_slice()))
+            {
+                return (
+                    false,
+                    "Rekor intoto signature does not match bundle dsseEnvelope signature."
+                        .to_string(),
+                );
+            }
+            let payload_bytes = dsse
+                .get("payload")
+                .and_then(Value::as_str)
+                .and_then(|b| STANDARD.decode(b.trim()).ok())
+                .unwrap_or_default();
+            let actual_payload_hash = hex::encode(Sha256::digest(&payload_bytes));
+            let rekor_payload_hash = spec
+                .get("content")
+                .and_then(|c| c.get("payloadHash").or_else(|| c.get("hash")))
+                .and_then(|h| h.get("value"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if rekor_payload_hash.is_empty()
+                || !bool::from(
+                    rekor_payload_hash
+                        .as_bytes()
+                        .ct_eq(actual_payload_hash.as_bytes()),
+                )
+            {
+                return (
+                    false,
+                    "Rekor intoto payloadHash missing or does not match bundle dsseEnvelope payload."
+                        .to_string(),
+                );
+            }
+            (
+                true,
+                "Rekor intoto entry bound to bundle leaf cert, DSSE signature, and payloadHash."
+                    .to_string(),
+            )
+        }
+        other => (
+            false,
+            format!(
+                "Unsupported Rekor entry kind '{other}' (expected hashedrekord, dsse, or intoto)."
+            ),
+        ),
+    }
+}
+
 /// Offline pure-Rust SLSA / Sigstore bundle verifier (zero network calls).
 pub fn verify_sigstore_bundle(
     artifact_bytes: &[u8],
@@ -469,13 +957,10 @@ pub fn verify_sigstore_bundle(
         }
     };
 
-    let signer_subject = Some(leaf_cert.subject().to_string());
+    let signer_subject = extract_fulcio_signer_identity(&leaf_cert);
     let artifact_sha256_hex = hex::encode(Sha256::digest(artifact_bytes));
 
-    // 1. Verify leaf cert is signed by a trusted CA root in local trusted_root.json.
-    let mut chain_ok = false;
-    let mut chain_detail =
-        "Signing certificate is not issued by any CA in trusted_root.json.".to_string();
+    // 1. Verify multi-hop cert chain leaf -> intermediate(s) -> root in local trusted_root.json.
     let check_time = bundle
         .get("verificationMaterial")
         .and_then(|v| v.get("tlogEntries"))
@@ -488,41 +973,32 @@ pub fn verify_sigstore_bundle(
         })
         .unwrap_or(now_epoch);
 
-    for ca_der in &ca_ders {
-        let Ok((_, ca_cert)) = X509Certificate::from_der(ca_der) else {
-            continue;
-        };
-        if leaf_cert.issuer() != ca_cert.subject() {
-            continue;
-        }
-        let is_ca = leaf_cert.validity().not_before.timestamp() <= check_time
-            && check_time <= leaf_cert.validity().not_after.timestamp();
-        let has_ca_flag = ca_cert.extensions().iter().any(
-            |ext| matches!(ext.parsed_extension(), ParsedExtension::BasicConstraints(bc) if bc.ca),
-        );
-        if has_ca_flag
-            && leaf_cert
-                .verify_signature(Some(ca_cert.public_key()))
-                .is_ok()
-        {
-            if is_ca {
-                chain_ok = true;
-                chain_detail = format!(
-                    "Leaf cert verified against local trusted CA '{}' at epoch {check_time}.",
-                    ca_cert.subject()
-                );
-            } else {
-                chain_detail = format!(
-                    "Leaf cert signature matched CA but was expired/not yet valid at epoch {check_time}."
-                );
-            }
-            break;
-        }
-    }
+    let bundle_intermediates = extract_bundle_intermediates(&bundle);
+    let (chain_ok, chain_detail) = verify_cert_chain_multihop(
+        &leaf_der,
+        &leaf_cert,
+        &bundle_intermediates,
+        &ca_ders,
+        check_time,
+    );
     checks.push(CheckItem {
         name: "cert_chain".to_string(),
         passed: chain_ok,
         detail: chain_detail,
+    });
+
+    // 1b. Enforce CodeSigning Extended Key Usage on the signing leaf certificate.
+    let eku_ok = leaf_cert.extensions().iter().any(|ext| {
+        matches!(ext.parsed_extension(), ParsedExtension::ExtendedKeyUsage(eku) if eku.code_signing)
+    });
+    checks.push(CheckItem {
+        name: "code_signing_eku".to_string(),
+        passed: eku_ok,
+        detail: if eku_ok {
+            "Signing certificate includes CodeSigning Extended Key Usage.".to_string()
+        } else {
+            "Signing certificate is missing required CodeSigning Extended Key Usage.".to_string()
+        },
     });
 
     // 2. Verify DSSE envelope or messageSignature against artifact digest + leaf cert public key.
@@ -633,6 +1109,25 @@ pub fn verify_sigstore_bundle(
                 .as_ref()
                 .and_then(|id| tlog_keys.iter().find(|(tid, _)| tid == id));
             if let Some((_, pk_der)) = matched_tlog {
+                let body_bytes = entry
+                    .get("canonicalizedBody")
+                    .and_then(Value::as_str)
+                    .and_then(|b| STANDARD.decode(b).ok())
+                    .unwrap_or_default();
+                let (bind_ok, bind_detail) = if body_bytes.is_empty() {
+                    (
+                        false,
+                        "Rekor entry is missing canonicalizedBody.".to_string(),
+                    )
+                } else {
+                    verify_rekor_body_binding(&body_bytes, &leaf_der, &bundle, &artifact_sha256_hex)
+                };
+                checks.push(CheckItem {
+                    name: "rekor_body_binding".to_string(),
+                    passed: bind_ok,
+                    detail: bind_detail,
+                });
+
                 let mut entry_authenticated = false;
                 if let (Some(proof), Some(body_b64)) = (
                     entry.get("inclusionProof"),
@@ -774,7 +1269,7 @@ pub fn verify_sigstore_bundle(
                         }
                     }
                 }
-                if !entry_authenticated {
+                if !entry_authenticated || !bind_ok {
                     tlog_ok = false;
                 }
             } else {
@@ -789,7 +1284,7 @@ pub fn verify_sigstore_bundle(
         }
     }
 
-    let valid = chain_ok && digest_ok && sig_ok && tlog_ok;
+    let valid = chain_ok && eku_ok && digest_ok && sig_ok && tlog_ok;
     VerifyReport {
         scheme: "SLSA / Sigstore Bundle".to_string(),
         valid,

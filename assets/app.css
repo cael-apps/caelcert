@@ -70,27 +70,6 @@ body {
   font-size: calc(12.5px * var(--zoom-scale, 1));
 }
 
-.offline-badge {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border: 1px solid var(--border-muted);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  color: var(--text);
-  font-size: calc(11.5px * var(--zoom-scale, 1));
-  font-weight: 600;
-}
-
-.badge-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--success, var(--accent));
-  flex: 0 0 auto;
-}
-
 .tool-nav {
   display: flex;
   flex-direction: column;

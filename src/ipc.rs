@@ -150,6 +150,7 @@ pub enum IpcRequest {
     SopsSaveFile,
     SopsRenderPreview,
     AgeGenerateKeypair,
+    AgeGeneratePqKeypair,
     AgeEncryptText {
         plaintext: String,
         recipients: Vec<String>,

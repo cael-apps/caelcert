@@ -1,6 +1,6 @@
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
-use caelcert::age_wb::{encrypt_bytes, generate_age_keypair};
+use caelcert::age_wb::{encrypt_bytes, generate_age_keypair, generate_age_pq_keypair};
 use caelcert::local_ca::{generate_local_ca_bundle, LocalCaRequest};
 use caelcert::sops::{create_new_session, render_sops_encrypted, SopsFormat};
 use hmac::{Hmac, KeyInit, Mac};
@@ -11,8 +11,8 @@ use p256::ecdsa::signature::Signer as P256Signer;
 use p256::ecdsa::{DerSignature as P256DerSig, Signature as P256Sig, SigningKey as P256SigningKey};
 use p256::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding as Pkcs8LineEnding};
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+    BasicConstraints, CertificateParams, CustomExtension, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
 };
 use rsa::sha2::{Digest, Sha256};
 use serde_json::json;
@@ -22,6 +22,16 @@ use std::fs;
 use std::path::PathBuf;
 use time::{Duration, OffsetDateTime};
 use zeroize::Zeroizing;
+
+const MINISIGN_ED25519_PK: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+const MINISIGN_ED25519_SIG: &str = "untrusted comment: signature from minisign secret key
+RUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=
+trusted comment: timestamp:1556193335\tfile:test
+y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==";
+const MINISIGN_SLHDSA_PK: &str =
+    "untrusted comment: minisign public key EFCDAB8967452301\nU0wBI0VniavN7yAhIiMkJSYnKCkqKywtLi+ZDOYph5KxKIRqjko6aJVM\n";
+const MINISIGN_SLHDSA_SIG: &str =
+    include_str!("../tests/integration/vectors/slh-dsa-sha2-128s.minisig");
 
 fn write(base: &std::path::Path, rel: &str, bytes: &[u8]) {
     let p = base.join(rel);
@@ -42,6 +52,13 @@ fn dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
     out.extend_from_slice(header.as_bytes());
     out.extend_from_slice(payload);
     out
+}
+
+fn merkle_leaf(body: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update([0x00]);
+    h.update(body);
+    h.finalize().into()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -92,7 +109,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let csr = csr_params.serialize_request(&csr_key)?;
     write(&out_root, "01-certs/request.csr", csr.pem()?.as_bytes());
 
-    // PKCS#12 (.p12) with password "test-p12-pass" containing private key + leaf + CA chain
     let p12_leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let now = OffsetDateTime::now_utc();
     let mut p12_ca_params = CertificateParams::default();
@@ -131,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     write(&out_root, "01-certs/bundle.p12", &p12_bytes);
 
     // ------------------------------------------------------------------
-    // 02-jwt: valid HS256, valid ES256, forged alg:none, HS/RS confusion
+    // 02-jwt
     // ------------------------------------------------------------------
     let exp = now.unix_timestamp() + 86_400 * 30;
     let iat = now.unix_timestamp() - 60;
@@ -191,7 +207,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // ------------------------------------------------------------------
-    // 03-ssh: include loop, duplicate host, weak algs, ed25519 pubkey
+    // 03-ssh
     // ------------------------------------------------------------------
     let mut ssh_seed = [0u8; 32];
     getrandom::fill(&mut ssh_seed)?;
@@ -208,7 +224,7 @@ Host prod
   Port 22
   ForwardAgent yes
   StrictHostKeyChecking no
-  KexAlgorithms diffie-hellman-group1-sha1
+  KexAlgorithms mlkem768x25519-sha256,diffie-hellman-group1-sha1
   IdentityFile ~/.ssh/nonexistent_caelcert_key
 
 Host prod
@@ -226,7 +242,7 @@ Host prod
     );
 
     // ------------------------------------------------------------------
-    // 04-env: sample.env & sample.env.example
+    // 04-env
     // ------------------------------------------------------------------
     let sample_env = "\
 # CaelCert demo environment file
@@ -249,7 +265,7 @@ REDIS_URL=
     );
 
     // ------------------------------------------------------------------
-    // 05-sops: age identity/recipient, YAML/JSON SOPS, tampered, alias bomb
+    // 05-sops
     // ------------------------------------------------------------------
     let age_kp = generate_age_keypair();
     write(
@@ -315,7 +331,7 @@ c: &c [*b, *b, *b]
     );
 
     // ------------------------------------------------------------------
-    // 06-age: armored recipient ciphertext & passphrase ciphertext
+    // 06-age: classic + PQ hybrid X-Wing + passphrase
     // ------------------------------------------------------------------
     let age_ct_armor = encrypt_bytes(
         b"Hello from CaelCert pure-Rust age workbench!\n",
@@ -324,6 +340,25 @@ c: &c [*b, *b, *b]
         true,
     )?;
     write(&out_root, "06-age/message.txt.age", &age_ct_armor);
+
+    let age_pq = generate_age_pq_keypair();
+    write(
+        &out_root,
+        "06-age/pq-identity.txt",
+        format!("{}\n", age_pq.secret_key).as_bytes(),
+    );
+    write(
+        &out_root,
+        "06-age/pq-recipient.txt",
+        format!("{}\n", age_pq.public_key).as_bytes(),
+    );
+    let age_pq_ct = encrypt_bytes(
+        b"Post-quantum X-Wing (ML-KEM-768 + X25519) encrypted payload!\n",
+        std::slice::from_ref(&age_pq.public_key),
+        None,
+        true,
+    )?;
+    write(&out_root, "06-age/pq-message.txt.age", &age_pq_ct);
 
     let age_pw = Zeroizing::new("caelcert-demo-passphrase".to_string());
     let age_ct_pw = encrypt_bytes(
@@ -335,8 +370,30 @@ c: &c [*b, *b, *b]
     write(&out_root, "06-age/passphrase.age", &age_ct_pw);
 
     // ------------------------------------------------------------------
-    // 07-verify: SSHSIG + offline SLSA/Sigstore DSSE bundle
+    // 07-verify: Minisign (Ed25519 & SLH-DSA) + SSHSIG + 2-hop Sigstore
     // ------------------------------------------------------------------
+    write(&out_root, "07-verify/minisign-artifact.txt", b"test");
+    write(
+        &out_root,
+        "07-verify/minisign-ed25519.pub",
+        format!("{MINISIGN_ED25519_PK}\n").as_bytes(),
+    );
+    write(
+        &out_root,
+        "07-verify/minisign-ed25519.minisig",
+        MINISIGN_ED25519_SIG.as_bytes(),
+    );
+    write(
+        &out_root,
+        "07-verify/minisign-slhdsa.pub",
+        MINISIGN_SLHDSA_PK.as_bytes(),
+    );
+    write(
+        &out_root,
+        "07-verify/minisign-slhdsa.minisig",
+        MINISIGN_SLHDSA_SIG.as_bytes(),
+    );
+
     let artifact = b"CaelCert demo release artifact v0.1.0\n";
     let artifact_sha256 = hex::encode(Sha256::digest(artifact));
     write(&out_root, "07-verify/artifact.txt", artifact);
@@ -353,17 +410,30 @@ c: &c [*b, *b, *b]
         format!("{ssh_pub_openssh}\n").as_bytes(),
     );
 
-    // Valid offline Sigstore DSSE bundle using P-256 CA1 + leaf (and wrong CA2 root)
-    let sg_ca1_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-    let mut sg_ca1_params = CertificateParams::default();
-    let mut sg_ca1_dn = DistinguishedName::new();
-    sg_ca1_dn.push(DnType::CommonName, "CaelCert Demo Trusted CA");
-    sg_ca1_params.distinguished_name = sg_ca1_dn;
-    sg_ca1_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    sg_ca1_params.not_before = now - Duration::minutes(5);
-    sg_ca1_params.not_after = now + Duration::days(365);
-    let sg_ca1_cert = sg_ca1_params.self_signed(&sg_ca1_key)?;
-    let sg_ca1_issuer = Issuer::from_params(&sg_ca1_params, &sg_ca1_key);
+    // 2-hop Sigstore chain: Root -> Intermediate -> CodeSigning Leaf + Fulcio OIDC + Rekor
+    let sg_root_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let mut sg_root_params = CertificateParams::default();
+    let mut sg_root_dn = DistinguishedName::new();
+    sg_root_dn.push(DnType::CommonName, "CaelCert Demo Trusted Root CA");
+    sg_root_params.distinguished_name = sg_root_dn;
+    sg_root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    sg_root_params.not_before = now - Duration::minutes(5);
+    sg_root_params.not_after = now + Duration::days(365);
+    sg_root_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let sg_root_cert = sg_root_params.self_signed(&sg_root_key)?;
+    let sg_root_issuer = Issuer::from_params(&sg_root_params, &sg_root_key);
+
+    let sg_int_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let mut sg_int_params = CertificateParams::default();
+    let mut sg_int_dn = DistinguishedName::new();
+    sg_int_dn.push(DnType::CommonName, "CaelCert Demo Intermediate CA");
+    sg_int_params.distinguished_name = sg_int_dn;
+    sg_int_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    sg_int_params.not_before = now - Duration::minutes(5);
+    sg_int_params.not_after = now + Duration::days(180);
+    sg_int_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let sg_int_cert = sg_int_params.signed_by(&sg_int_key, &sg_root_issuer)?;
+    let sg_int_issuer = Issuer::from_params(&sg_int_params, &sg_int_key);
 
     let sg_ca2_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let mut sg_ca2_params = CertificateParams::default();
@@ -378,9 +448,13 @@ c: &c [*b, *b, *b]
     let mut sg_leaf_seed = [0u8; 32];
     getrandom::fill(&mut sg_leaf_seed)?;
     let sg_leaf_sk = P256SigningKey::from_bytes(&sg_leaf_seed.into())?;
-    let sg_leaf_pkcs8_pem = sg_leaf_sk.to_pkcs8_pem(Pkcs8LineEnding::LF)?;
-    let sg_leaf_rcgen = KeyPair::from_pem(&sg_leaf_pkcs8_pem)?;
-    let mut sg_leaf_params = CertificateParams::new(vec!["builder.example.test".to_string()])?;
+    let sg_leaf_rcgen = KeyPair::from_pem(&sg_leaf_sk.to_pkcs8_pem(Pkcs8LineEnding::LF)?)?;
+    let mut sg_leaf_params = CertificateParams::default();
+    sg_leaf_params.subject_alt_names = vec![rcgen::SanType::URI(
+        "https://github.com/cael-apps/caelcert"
+            .to_string()
+            .try_into()?,
+    )];
     let mut sg_leaf_dn = DistinguishedName::new();
     sg_leaf_dn.push(DnType::CommonName, "builder.example.test");
     sg_leaf_params.distinguished_name = sg_leaf_dn;
@@ -388,7 +462,16 @@ c: &c [*b, *b, *b]
     sg_leaf_params.not_before = now - Duration::minutes(5);
     sg_leaf_params.not_after = now + Duration::days(30);
     sg_leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::CodeSigning];
-    let sg_leaf_cert = sg_leaf_params.signed_by(&sg_leaf_rcgen, &sg_ca1_issuer)?;
+    let oidc = b"https://token.actions.githubusercontent.com";
+    let mut ext_val = vec![0x0C, oidc.len() as u8];
+    ext_val.extend_from_slice(oidc);
+    sg_leaf_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 57264, 1, 8],
+            ext_val,
+        ));
+    let sg_leaf_cert = sg_leaf_params.signed_by(&sg_leaf_rcgen, &sg_int_issuer)?;
 
     let dsse_type = "application/vnd.in-toto+json";
     let statement = serde_json::to_vec(&json!({
@@ -400,32 +483,82 @@ c: &c [*b, *b, *b]
         "predicateType": "https://slsa.dev/provenance/v1",
         "predicate": { "buildDefinition": { "buildType": "demo" } }
     }))?;
+    let payload_sha256 = hex::encode(Sha256::digest(&statement));
     let pae = dsse_pae(dsse_type, &statement);
     let dsse_sig: P256DerSig = sg_leaf_sk.sign(&pae);
+    let dsse_sig_b64 = STANDARD.encode(dsse_sig.to_bytes());
+
+    let mut tlog_seed = [0u8; 32];
+    getrandom::fill(&mut tlog_seed)?;
+    let tlog_sk = P256SigningKey::from_bytes(&tlog_seed.into())?;
+    let tlog_spki_der = tlog_sk.verifying_key().to_public_key_der()?;
+    let log_id: [u8; 32] = Sha256::digest(tlog_spki_der.as_bytes()).into();
+    let log_id_b64 = STANDARD.encode(log_id);
+    let rekor_body = serde_json::to_vec(&json!({
+        "apiVersion": "0.0.1",
+        "kind": "dsse",
+        "spec": {
+            "payloadHash": { "algorithm": "sha256", "value": payload_sha256 },
+            "signatures": [{
+                "signature": dsse_sig_b64,
+                "verifier": STANDARD.encode(sg_leaf_cert.der().as_ref())
+            }]
+        }
+    }))?;
+    let rekor_root = merkle_leaf(&rekor_body);
+    let rekor_root_b64 = STANDARD.encode(rekor_root);
+    let cp_body = format!("rekor.example.test - 1\n1\n{rekor_root_b64}");
+    let cp_sig: P256DerSig = tlog_sk.sign(format!("{cp_body}\n").as_bytes());
+    let mut cp_pref = vec![0x01, 0x02, 0x03, 0x04];
+    cp_pref.extend_from_slice(&cp_sig.to_bytes());
+    let cp_env = format!(
+        "{cp_body}\n\n\u{2014} rekor.example.test {}\n",
+        STANDARD.encode(cp_pref)
+    );
 
     let sigstore_bundle = json!({
-        "mediaType": "application/vnd.dev.sigstore.bundle+json;version=0.2",
+        "mediaType": "application/vnd.dev.sigstore.bundle+json;version=0.3",
         "verificationMaterial": {
-            "certificate": {
-                "rawBytes": STANDARD.encode(sg_leaf_cert.der().as_ref())
-            }
+            "x509CertificateChain": {
+                "certificates": [
+                    { "rawBytes": STANDARD.encode(sg_leaf_cert.der().as_ref()) },
+                    { "rawBytes": STANDARD.encode(sg_int_cert.der().as_ref()) }
+                ]
+            },
+            "tlogEntries": [{
+                "logIndex": 0,
+                "integratedTime": now.unix_timestamp(),
+                "logId": { "keyId": log_id_b64 },
+                "canonicalizedBody": STANDARD.encode(&rekor_body),
+                "inclusionProof": {
+                    "logIndex": 0,
+                    "treeSize": 1,
+                    "rootHash": rekor_root_b64,
+                    "hashes": [],
+                    "checkpoint": { "envelope": cp_env }
+                }
+            }]
         },
         "dsseEnvelope": {
             "payloadType": dsse_type,
             "payload": STANDARD.encode(&statement),
-            "signatures": [{
-                "sig": STANDARD.encode(dsse_sig.to_bytes())
-            }]
+            "signatures": [{ "sig": dsse_sig_b64 }]
         }
     });
     let trusted_root = json!({
         "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
         "certificateAuthorities": [{
             "certChain": {
-                "certificates": [{ "rawBytes": STANDARD.encode(sg_ca1_cert.der().as_ref()) }]
+                "certificates": [
+                    { "rawBytes": STANDARD.encode(sg_int_cert.der().as_ref()) },
+                    { "rawBytes": STANDARD.encode(sg_root_cert.der().as_ref()) }
+                ]
             }
         }],
-        "tlogs": []
+        "tlogs": [{
+            "logId": { "keyId": log_id_b64 },
+            "publicKey": { "rawBytes": STANDARD.encode(tlog_spki_der.as_bytes()) }
+        }]
     });
     let wrong_root = json!({
         "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
@@ -473,27 +606,18 @@ Passwords & Keys:
 - 02-jwt/hs256-secret.txt:       {hs_secret}
 - 05-sops/age-identity.txt:      {age_sec}
 - 05-sops/age-recipient.txt:     {age_pub}
+- 06-age/pq-identity.txt:        {pq_sec}
+- 06-age/pq-recipient.txt:       {pq_pub}
 - 06-age/passphrase.age:         caelcert-demo-passphrase
 - 07-verify SSHSIG namespace:    file
-- 07-verify Sigstore CA1:        trusted_root.json (PASS)
-- 07-verify Sigstore CA2:        wrong_root.json (FAIL cert_chain)
-
-Expected Outcomes:
-- 01-certs: chain.pem shows leaf -> root; bundle.p12 opens with test-p12-pass and hides private key bytes.
-- 02-jwt: valid-hs256 passes only with HS256 allowlisted; valid-es256 passes with es256-pub.pem + ES256;
-          forged-alg-none always fails; forged-hs256-confusion fails key-type mismatch even with HS256 checked.
-- 03-ssh: config breaks Include loop cleanly and flags duplicate Host, ForwardAgent, StrictHostKeyChecking,
-          weak Kex/Ciphers, and missing IdentityFile; demo_ed25519.pub shows SHA-256 fingerprint.
-- 04-env: Import sample.env into Vault (stored encrypted via Windows Credential Manager master key),
-          diff against sample.env.example (missing REDIS_URL, extra FEATURE_FLAG), test Reveal/Copy auto-clear.
-- 05-sops: Open secrets.sops.yaml / secrets.sops.json with age-identity.txt (MAC VERIFIED);
-           tampered-mac.sops.json and yaml-alias-bomb.yaml must be rejected.
-- 06-age: Decrypt message.txt.age with 05-sops/age-identity.txt; decrypt passphrase.age with caelcert-demo-passphrase.
-- 07-verify: SSHSIG artifact.txt + artifact.txt.sig + demo_ed25519.pub (namespace: file) -> VERIFIED;
-             Sigstore sigstore-bundle.json + artifact.txt passes with trusted_root.json, fails with wrong_root.json.
+- 07-verify Minisign artifact:   07-verify/minisign-artifact.txt (contents: 'test')
+- 07-verify Sigstore root:       trusted_root.json (2-hop + Fulcio OIDC + Rekor -> PASS)
+- 07-verify Sigstore wrong root: wrong_root.json (FAIL cert_chain)
 ",
         age_sec = age_kp.secret_key,
-        age_pub = age_kp.public_key
+        age_pub = age_kp.public_key,
+        pq_sec = age_pq.secret_key,
+        pq_pub = age_pq.public_key
     );
     write(&out_root, "README-MANUAL-TEST.txt", readme.as_bytes());
 

@@ -56,10 +56,11 @@ def run_suite(shell_dir: Path) -> int:
             page.goto(f"{srv.base_url}/")
             sess.wait_js(page, "() => Boolean(window.CaelUI && window.CaelI18n && window.__MOCK)")
 
-            sess.step("boot shell, ready handshake, strict CSP, Atkinson fonts, standard toolbar")
+            sess.step("boot shell, ready handshake, strict CSP, Atkinson fonts, no offline badge")
             sess.wait_js(page, "() => window.__MOCK.calls.some(c => c.action === 'ready')")
             assert page.locator("#toolbar").is_visible()
             assert page.locator("#main-pane").is_visible()
+            assert page.locator(".offline-badge").count() == 0, "Strictly Offline badge should be removed"
             conf.assert_atkinson_fonts_loaded(page, ui_selector="#toolbar", expect_mono=False)
             conf.assert_no_raw_i18n_leaks(page, extra_prefixes=("caelcert",))
             conf.assert_standard_toolbar(
@@ -73,7 +74,7 @@ def run_suite(shell_dir: Path) -> int:
             page.click("#btn-reload")
             sess.wait_js(page, "() => window.__MOCK.calls.some(c => c.action === 'reload')")
 
-            sess.step("all 9 workbench tabs switch cleanly with ARIA tab state")
+            sess.step("all 9 workbench tabs switch and render domain IPC results cleanly")
             for tab_id in ("certs", "jwt", "local_ca", "ssh", "vault", "sops", "age", "verify", "codecs"):
                 page.click(f"#tab-{tab_id}")
                 sess.wait_js(
@@ -81,6 +82,63 @@ def run_suite(shell_dir: Path) -> int:
                     "(id) => document.getElementById(`tab-${id}`).getAttribute('aria-selected') === 'true' && document.getElementById('panel-root').getAttribute('aria-labelledby') === `tab-${id}`",
                     arg=tab_id,
                 )
+
+            # Certs PQC & chain signature verified rendering
+            page.click("#tab-certs")
+            page.fill("#cert-input", "mock-pem")
+            page.locator("#panel-root button", has_text="Inspect Text").click()
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('Post-Quantum (NIST PQC)') && document.getElementById('panel-root').innerText.includes('sig verified')")
+
+            # JWT decode rendering
+            page.click("#tab-jwt")
+            page.locator("#panel-root button", has_text="Decode Only").click()
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('ES256')")
+
+            # Local CA generation rendering
+            page.click("#tab-local_ca")
+            page.locator("#panel-root button", has_text="Generate Bundle").click()
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('ecdsa_p256')")
+
+            # SSH PQ KEX detection rendering
+            page.click("#tab-ssh")
+            page.locator("#panel-root button", has_text="Audit Pasted Text").click()
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('mlkem768x25519-sha256')")
+
+            # Vault Reveal / Hide / tab-switch clears revealed secret
+            page.click("#tab-vault")
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('API_KEY')")
+            assert "MOCK_REVEALED_SECRET_42" not in page.locator("#panel-root").inner_text()
+            page.locator("#panel-root button", has_text="Reveal").click()
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('MOCK_REVEALED_SECRET_42')")
+            page.locator("#panel-root button", has_text="Hide").click()
+            sess.wait_js(page, "() => !document.getElementById('panel-root').innerText.includes('MOCK_REVEALED_SECRET_42')")
+            page.locator("#panel-root button", has_text="Reveal").click()
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('MOCK_REVEALED_SECRET_42')")
+            page.click("#tab-codecs")
+            page.click("#tab-vault")
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('API_KEY') && !document.getElementById('panel-root').innerText.includes('MOCK_REVEALED_SECRET_42')")
+
+            # SOPS session rendering
+            page.click("#tab-sops")
+            page.fill("#sops-recipient", "age1pq1mock")
+            page.locator("#panel-root button", has_text="New SOPS Document").click()
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('db.password')")
+
+            # age PQ keygen rendering
+            page.click("#tab-age")
+            page.locator("#panel-root button", has_text="Generate PQ Keypair").click()
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('age1pq1mockpublicrecipient') && document.getElementById('panel-root').innerText.includes('ML-KEM-768 + X25519')")
+
+            # Verify SLH-DSA rendering
+            page.click("#tab-verify")
+            page.locator("#panel-root button", has_text="Verify Text").click()
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('SLH-DSA-SHA2-128s')")
+
+            # Codecs rendering
+            page.click("#tab-codecs")
+            page.locator("#panel-root button", has_text="Run").click()
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('aGVsbG8=')")
+
             page.click("#tab-certs")
 
             page.click("#btn-sidebar")

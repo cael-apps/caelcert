@@ -23,6 +23,7 @@
       always_on_top: false,
       sidebar_open: true,
       zoom_percent: 100,
+      clipboard_clear_secs: 30,
     },
     themes: THEMES.map((t) => ({ id: t.id, name: t.name, is_user: Boolean(t.is_user) })),
     themeWarnings: [],
@@ -167,6 +168,195 @@
               webview_bytes: 28_000_000,
               total_bytes: 40_000_000,
               webview_processes: 1,
+            },
+          });
+          break;
+        }
+        // --- Domain mocks for Tier 2 E2E panel rendering ---
+        case "inspect_cert_text": {
+          emit({
+            type: "cert_report",
+            report: {
+              format: "PEM",
+              certificates: [
+                {
+                  index: 0,
+                  label: "CERTIFICATE",
+                  subject: "CN=pqc.example.test",
+                  issuer: "CN=Mock Root CA",
+                  serial_hex: "01",
+                  version: 3,
+                  not_before: "2026-01-01T00:00:00Z",
+                  not_after: "2027-01-01T00:00:00Z",
+                  not_before_epoch: 1767225600,
+                  not_after_epoch: 1798761600,
+                  days_remaining: 300,
+                  expiry_status: "valid",
+                  is_ca: false,
+                  is_self_signed: false,
+                  signature_algorithm: "ML-DSA-65",
+                  public_key_algorithm: "ML-DSA-65",
+                  public_key_bits: null,
+                  quantum_status: "post_quantum",
+                  sha256_fingerprint: "AA:BB:CC",
+                  subject_key_id: null,
+                  authority_key_id: null,
+                  sans: ["DNS:pqc.example.test"],
+                  key_usage: ["Digital Signature"],
+                  extended_key_usage: ["Code Signing"],
+                  warnings: [],
+                },
+              ],
+              csrs: [],
+              chain: [
+                {
+                  cert_index: 0,
+                  role: "leaf",
+                  subject: "CN=pqc.example.test",
+                  issued_by_index: 1,
+                  signature_verified: true,
+                },
+              ],
+              has_private_key: false,
+              private_key_labels: [],
+              warnings: [],
+            },
+          });
+          break;
+        }
+        case "decode_jwt": {
+          emit({
+            type: "jwt_result",
+            report: {
+              header_json: '{"alg":"ES256"}',
+              payload_json: '{"sub":"demo"}',
+              alg: "ES256",
+              kid: null,
+              time_claims: [],
+              signature_checked: false,
+              signature_valid: false,
+              key_type_detected: null,
+              error: null,
+              warnings: [],
+            },
+          });
+          break;
+        }
+        case "generate_local_ca": {
+          emit({
+            type: "local_ca_generated",
+            bundle: {
+              mode: "root_and_leaf",
+              common_name: "localhost",
+              key_alg: "ecdsa_p256",
+              ca_cert_pem: "-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n",
+              leaf_cert_pem: null,
+              fullchain_pem: "-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n",
+              has_private_keys: true,
+              instructions: {
+                windows_install: "certutil -addstore Root ca.pem",
+                windows_uninstall: "certutil -delstore Root localhost",
+                linux_debian_install: "sudo cp ca.pem /usr/local/share/ca-certificates/ca.crt",
+                linux_debian_uninstall: "sudo rm /usr/local/share/ca-certificates/ca.crt",
+                macos_install: "sudo security add-trusted-cert ca.pem",
+                macos_uninstall: "sudo security delete-certificate -c localhost",
+              },
+            },
+          });
+          break;
+        }
+        case "audit_ssh_text": {
+          emit({
+            type: "ssh_report",
+            report: {
+              read_only: true,
+              hosts: [
+                {
+                  patterns: ["prod"],
+                  source_file: "pasted config",
+                  line: 1,
+                  hostname: "prod.example.test",
+                  user: "deploy",
+                  port: "22",
+                  identity_files: [],
+                  warnings: [],
+                },
+              ],
+              duplicate_hosts: [],
+              pq_kex_detected: ["mlkem768x25519-sha256"],
+              public_keys: [],
+              warnings: [],
+              included_files_count: 1,
+            },
+          });
+          break;
+        }
+        case "vault_list": {
+          emit({
+            type: "vault_profiles",
+            profiles: [{ name: "default", keys: ["API_KEY"] }],
+          });
+          break;
+        }
+        case "vault_reveal_entry": {
+          emit({
+            type: "vault_revealed",
+            profile: msg.profile,
+            key: msg.key,
+            value: "MOCK_REVEALED_SECRET_42",
+          });
+          break;
+        }
+        case "sops_create_new": {
+          emit({
+            type: "sops_loaded",
+            format: msg.format || "yaml",
+            recipients: msg.recipients || ["age1pq1mock"],
+            mac_valid: true,
+            source_display: null,
+            entries: [
+              { path: "db.password", encrypted: true, value_type: "str", preview: "••••••••" },
+            ],
+          });
+          break;
+        }
+        case "age_generate_pq_keypair": {
+          emit({
+            type: "age_keypair_generated",
+            keypair: {
+              kind: "pq_mlkem768x25519",
+              public_key: "age1pq1mockpublicrecipient",
+              secret_key: "AGE-SECRET-KEY-PQ-1MOCKSECRET",
+            },
+          });
+          break;
+        }
+        case "verify_minisign": {
+          emit({
+            type: "verify_result",
+            report: {
+              scheme: "Minisign — SLH-DSA-SHA2-128s (Post-Quantum)",
+              valid: true,
+              signer: null,
+              trusted_comment: "timestamp:1770197043\tfile:test\thashed",
+              checks: [
+                { name: "minisign_signature", passed: true, detail: "Signature verified." },
+              ],
+              error: null,
+            },
+          });
+          break;
+        }
+        case "run_codec": {
+          emit({
+            type: "codec_output",
+            result: {
+              output: "aGVsbG8=",
+              output_bytes: 8,
+              lossy_utf8: false,
+              sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+              sha512: "9b71d224bd62f3785d96d46ad3ea3d73",
+              blake3: "ea8f163db38682925e4491c5e58d4bb3",
             },
           });
           break;

@@ -36,6 +36,7 @@ pub struct SshAuditReport {
     pub read_only: bool,
     pub hosts: Vec<SshHostEntry>,
     pub duplicate_hosts: Vec<String>,
+    pub pq_kex_detected: Vec<String>,
     pub public_keys: Vec<SshPublicKeyInfo>,
     pub warnings: Vec<String>,
     pub included_files_count: usize,
@@ -105,9 +106,29 @@ fn check_weak_alg_tokens(directive: &str, val: &str, warnings: &mut Vec<String>)
 struct ParseState {
     visited: HashSet<PathBuf>,
     hosts: Vec<SshHostEntry>,
+    pq_kex_detected: Vec<String>,
     warnings: Vec<String>,
     total_bytes: u64,
     files_count: usize,
+}
+
+fn check_pq_kex_tokens(val: &str, out: &mut Vec<String>) {
+    for raw_tok in val.split(',') {
+        let tok = raw_tok.trim();
+        if tok.starts_with('-') {
+            continue;
+        }
+        let name = tok.trim_start_matches('+').to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "mlkem768x25519-sha256"
+                | "sntrup761x25519-sha512@openssh.com"
+                | "sntrup761x25519-sha512"
+        ) && !out.iter().any(|existing| existing == &name)
+        {
+            out.push(name);
+        }
+    }
 }
 
 fn split_directive(line: &str) -> Option<(&str, &str)> {
@@ -320,10 +341,13 @@ fn parse_config_text(
                                 .to_string(),
                         );
                     }
+                    "kexalgorithms" => {
+                        check_weak_alg_tokens(key_raw, val, target_warnings);
+                        check_pq_kex_tokens(val, &mut state.pq_kex_detected);
+                    }
                     "hostkeyalgorithms"
                     | "pubkeyacceptedalgorithms"
                     | "pubkeyacceptedkeytypes"
-                    | "kexalgorithms"
                     | "ciphers"
                     | "macs" => {
                         check_weak_alg_tokens(key_raw, val, target_warnings);
@@ -399,6 +423,7 @@ pub fn audit_ssh_config_text(config_text: &str, pubkeys_text: &str) -> SshAuditR
     let mut state = ParseState {
         visited: HashSet::new(),
         hosts: Vec::new(),
+        pq_kex_detected: Vec::new(),
         warnings: Vec::new(),
         total_bytes: config_text.len() as u64,
         files_count: 1,
@@ -433,10 +458,12 @@ pub fn audit_ssh_config_text(config_text: &str, pubkeys_text: &str) -> SshAuditR
     }
 
     let duplicate_hosts = find_duplicates(&state.hosts);
+    state.pq_kex_detected.sort();
     SshAuditReport {
         read_only: true,
         hosts: state.hosts,
         duplicate_hosts,
+        pq_kex_detected: state.pq_kex_detected,
         public_keys,
         warnings: state.warnings,
         included_files_count: state.files_count,
@@ -454,6 +481,7 @@ pub fn audit_ssh_config_file(path: &Path) -> Result<SshAuditReport, String> {
     let mut state = ParseState {
         visited: HashSet::new(),
         hosts: Vec::new(),
+        pq_kex_detected: Vec::new(),
         warnings: Vec::new(),
         total_bytes: bytes.len() as u64,
         files_count: 1,
@@ -497,10 +525,12 @@ pub fn audit_ssh_config_file(path: &Path) -> Result<SshAuditReport, String> {
     }
 
     let duplicate_hosts = find_duplicates(&state.hosts);
+    state.pq_kex_detected.sort();
     Ok(SshAuditReport {
         read_only: true,
         hosts: state.hosts,
         duplicate_hosts,
+        pq_kex_detected: state.pq_kex_detected,
         public_keys,
         warnings: state.warnings,
         included_files_count: state.files_count,

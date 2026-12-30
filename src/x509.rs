@@ -36,6 +36,7 @@ pub struct CertInfo {
     pub signature_algorithm: String,
     pub public_key_algorithm: String,
     pub public_key_bits: Option<usize>,
+    pub quantum_status: String,
     pub sha256_fingerprint: String,
     pub subject_key_id: Option<String>,
     pub authority_key_id: Option<String>,
@@ -52,6 +53,7 @@ pub struct CsrInfo {
     pub public_key_bits: Option<usize>,
     pub signature_algorithm: String,
     pub signature_valid: bool,
+    pub quantum_status: String,
     pub sans: Vec<String>,
     pub warnings: Vec<String>,
 }
@@ -62,6 +64,7 @@ pub struct ChainLink {
     pub role: String,
     pub subject: String,
     pub issued_by_index: Option<usize>,
+    pub signature_verified: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,7 +85,34 @@ fn format_epoch(ts: i64) -> String {
         .unwrap_or_else(|| ts.to_string())
 }
 
+fn pqc_oid_name(oid_str: &str) -> Option<&'static str> {
+    match oid_str {
+        "2.16.840.1.101.3.4.3.17" => Some("ML-DSA-44"),
+        "2.16.840.1.101.3.4.3.18" => Some("ML-DSA-65"),
+        "2.16.840.1.101.3.4.3.19" => Some("ML-DSA-87"),
+        "2.16.840.1.101.3.4.3.20" => Some("SLH-DSA-SHA2-128s"),
+        "2.16.840.1.101.3.4.3.21" => Some("SLH-DSA-SHA2-128f"),
+        "2.16.840.1.101.3.4.3.22" => Some("SLH-DSA-SHA2-192s"),
+        "2.16.840.1.101.3.4.3.23" => Some("SLH-DSA-SHA2-192f"),
+        "2.16.840.1.101.3.4.3.24" => Some("SLH-DSA-SHA2-256s"),
+        "2.16.840.1.101.3.4.3.25" => Some("SLH-DSA-SHA2-256f"),
+        "2.16.840.1.101.3.4.3.26" => Some("SLH-DSA-SHAKE-128s"),
+        "2.16.840.1.101.3.4.3.27" => Some("SLH-DSA-SHAKE-128f"),
+        "2.16.840.1.101.3.4.3.28" => Some("SLH-DSA-SHAKE-192s"),
+        "2.16.840.1.101.3.4.3.29" => Some("SLH-DSA-SHAKE-192f"),
+        "2.16.840.1.101.3.4.3.30" => Some("SLH-DSA-SHAKE-256s"),
+        "2.16.840.1.101.3.4.3.31" => Some("SLH-DSA-SHAKE-256f"),
+        "2.16.840.1.101.3.4.4.1" => Some("ML-KEM-512"),
+        "2.16.840.1.101.3.4.4.2" => Some("ML-KEM-768"),
+        "2.16.840.1.101.3.4.4.3" => Some("ML-KEM-1024"),
+        _ => None,
+    }
+}
+
 fn classify_sig_alg(oid_str: &str) -> (String, Option<&'static str>) {
+    if let Some(pqc) = pqc_oid_name(oid_str) {
+        return (pqc.to_string(), None);
+    }
     match oid_str {
         "1.2.840.113549.1.1.4" => (
             "md5WithRSAEncryption".to_string(),
@@ -144,6 +174,9 @@ fn inspect_spki(spki: &SubjectPublicKeyInfo<'_>) -> (String, Option<usize>, Opti
             Some("Legacy DSA public key; prefer Ed25519, ECDSA P-256+, or RSA-2048+.".to_string()),
         ),
         Ok(x509_parser::public_key::PublicKey::Unknown(_)) | Ok(_) | Err(_) => {
+            if let Some(pqc) = pqc_oid_name(&alg_oid) {
+                return (pqc.to_string(), None, None);
+            }
             match alg_oid.as_str() {
                 "1.3.101.112" => ("Ed25519".to_string(), Some(256), None),
                 "1.3.101.113" => ("Ed448".to_string(), Some(448), None),
@@ -207,7 +240,15 @@ fn build_cert_info(
     .to_string();
 
     let mut warnings = Vec::new();
-    let (sig_alg, sig_warn) = classify_sig_alg(&cert.signature_algorithm.algorithm.to_id_string());
+    let sig_oid = cert.signature_algorithm.algorithm.to_id_string();
+    let spki_oid = cert.public_key().algorithm.algorithm.to_id_string();
+    let quantum_status = if pqc_oid_name(&sig_oid).is_some() || pqc_oid_name(&spki_oid).is_some() {
+        "post_quantum"
+    } else {
+        "classical"
+    }
+    .to_string();
+    let (sig_alg, sig_warn) = classify_sig_alg(&sig_oid);
     if let Some(w) = sig_warn {
         warnings.push(w.to_string());
     }
@@ -330,6 +371,7 @@ fn build_cert_info(
         signature_algorithm: sig_alg,
         public_key_algorithm: pk_alg,
         public_key_bits: pk_bits,
+        quantum_status,
         sha256_fingerprint,
         subject_key_id,
         authority_key_id,
@@ -345,8 +387,16 @@ fn build_csr_info(der: &[u8]) -> Result<CsrInfo, String> {
         .map_err(|e| format!("Malformed CSR ASN.1/DER: {e}"))?;
     let info = &csr.certification_request_info;
     let subject = strip_bidi_controls(&info.subject.to_string());
+    let sig_oid = csr.signature_algorithm.algorithm.to_id_string();
+    let spki_oid = info.subject_pki.algorithm.algorithm.to_id_string();
+    let quantum_status = if pqc_oid_name(&sig_oid).is_some() || pqc_oid_name(&spki_oid).is_some() {
+        "post_quantum"
+    } else {
+        "classical"
+    }
+    .to_string();
     let (pk_alg, pk_bits, pk_warn) = inspect_spki(&info.subject_pki);
-    let (sig_alg, sig_warn) = classify_sig_alg(&csr.signature_algorithm.algorithm.to_id_string());
+    let (sig_alg, sig_warn) = classify_sig_alg(&sig_oid);
     let signature_valid = csr.verify_signature().is_ok();
 
     let mut warnings = Vec::new();
@@ -377,19 +427,46 @@ fn build_csr_info(der: &[u8]) -> Result<CsrInfo, String> {
         public_key_bits: pk_bits,
         signature_algorithm: sig_alg,
         signature_valid,
+        quantum_status,
         sans,
         warnings,
     })
 }
 
-fn build_chain_order(certs: &[CertInfo], global_warnings: &mut Vec<String>) -> Vec<ChainLink> {
+fn verify_cert_der_sig(child_der: &[u8], issuer_der: &[u8]) -> bool {
+    let (Ok((_, child)), Ok((_, issuer))) = (
+        X509Certificate::from_der(child_der),
+        X509Certificate::from_der(issuer_der),
+    ) else {
+        return false;
+    };
+    child.verify_signature(Some(issuer.public_key())).is_ok()
+}
+
+fn build_chain_order(
+    certs: &[CertInfo],
+    cert_ders: &[Vec<u8>],
+    global_warnings: &mut Vec<String>,
+) -> Vec<ChainLink> {
     let mut issued_by: Vec<Option<usize>> = vec![None; certs.len()];
+    let mut sig_verified: Vec<Option<bool>> = vec![None; certs.len()];
     let mut is_issuer_of_any = vec![false; certs.len()];
 
     for (i, child) in certs.iter().enumerate() {
         if child.is_self_signed {
+            if let Some(der) = cert_ders.get(i) {
+                let ok = verify_cert_der_sig(der, der);
+                sig_verified[i] = Some(ok);
+                if !ok {
+                    global_warnings.push(format!(
+                        "Self-signed certificate '{}' failed self-signature verification.",
+                        child.subject
+                    ));
+                }
+            }
             continue;
         }
+        let mut fallback_cand: Option<usize> = None;
         for (j, cand) in certs.iter().enumerate() {
             if i == j {
                 continue;
@@ -400,9 +477,31 @@ fn build_chain_order(certs: &[CertInfo], global_warnings: &mut Vec<String>) -> V
                 _ => true,
             };
             if dn_match && aki_match {
+                let sig_ok = match (cert_ders.get(i), cert_ders.get(j)) {
+                    (Some(cd), Some(id)) => verify_cert_der_sig(cd, id),
+                    _ => false,
+                };
+                if sig_ok {
+                    issued_by[i] = Some(j);
+                    sig_verified[i] = Some(true);
+                    is_issuer_of_any[j] = true;
+                    fallback_cand = None;
+                    break;
+                }
+                if fallback_cand.is_none() {
+                    fallback_cand = Some(j);
+                }
+            }
+        }
+        if issued_by[i].is_none() {
+            if let Some(j) = fallback_cand {
                 issued_by[i] = Some(j);
+                sig_verified[i] = Some(false);
                 is_issuer_of_any[j] = true;
-                break;
+                global_warnings.push(format!(
+                    "Chain signature FAILED: '{}' matched DN/AKI of '{}' but signature verification failed.",
+                    child.subject, certs[j].subject
+                ));
             }
         }
     }
@@ -433,6 +532,7 @@ fn build_chain_order(certs: &[CertInfo], global_warnings: &mut Vec<String>) -> V
                     role,
                     subject: certs[idx].subject.clone(),
                     issued_by_index: issued_by[idx],
+                    signature_verified: sig_verified[idx],
                 });
                 if issued_by[idx].is_none() && !certs[idx].is_self_signed && certs.len() > 1 {
                     global_warnings.push(format!(
@@ -465,6 +565,7 @@ fn build_chain_order(certs: &[CertInfo], global_warnings: &mut Vec<String>) -> V
                 role,
                 subject: c.subject.clone(),
                 issued_by_index: issued_by[i],
+                signature_verified: sig_verified[i],
             });
         }
     }
@@ -483,6 +584,7 @@ pub fn inspect_input_bytes(bytes: &[u8], now_epoch: i64) -> Result<InspectionRep
     }
 
     let mut certificates = Vec::new();
+    let mut cert_ders: Vec<Vec<u8>> = Vec::new();
     let mut csrs = Vec::new();
     let mut warnings = Vec::new();
     let mut has_private_key = false;
@@ -522,6 +624,7 @@ pub fn inspect_input_bytes(bytes: &[u8], now_epoch: i64) -> Result<InspectionRep
                         now_epoch,
                     )?;
                     certificates.push(info);
+                    cert_ders.push(pem.contents.to_vec());
                 } else {
                     warnings.push(format!(
                         "Skipped unsupported PEM block '{}'.",
@@ -532,7 +635,7 @@ pub fn inspect_input_bytes(bytes: &[u8], now_epoch: i64) -> Result<InspectionRep
             if certificates.is_empty() && csrs.is_empty() && !has_private_key {
                 return Err("No supported certificate or CSR PEM blocks found.".to_string());
             }
-            let chain = build_chain_order(&certificates, &mut warnings);
+            let chain = build_chain_order(&certificates, &cert_ders, &mut warnings);
             return Ok(InspectionReport {
                 format: "PEM".to_string(),
                 certificates,
@@ -554,7 +657,8 @@ pub fn inspect_input_bytes(bytes: &[u8], now_epoch: i64) -> Result<InspectionRep
             if let Ok(der) = STANDARD.decode(&compact) {
                 if let Ok(info) = build_cert_info(0, "Base64 DER".to_string(), &der, now_epoch) {
                     certificates.push(info);
-                    let chain = build_chain_order(&certificates, &mut warnings);
+                    cert_ders.push(der);
+                    let chain = build_chain_order(&certificates, &cert_ders, &mut warnings);
                     return Ok(InspectionReport {
                         format: "DER (Base64)".to_string(),
                         certificates,
@@ -584,7 +688,8 @@ pub fn inspect_input_bytes(bytes: &[u8], now_epoch: i64) -> Result<InspectionRep
     // Raw binary DER certificate or CSR.
     if let Ok(info) = build_cert_info(0, "DER Certificate".to_string(), bytes, now_epoch) {
         certificates.push(info);
-        let chain = build_chain_order(&certificates, &mut warnings);
+        cert_ders.push(bytes.to_vec());
+        let chain = build_chain_order(&certificates, &cert_ders, &mut warnings);
         return Ok(InspectionReport {
             format: "DER".to_string(),
             certificates,
@@ -638,6 +743,7 @@ pub fn inspect_pkcs12_bytes(
     })?;
 
     let mut certificates = Vec::new();
+    let mut cert_ders: Vec<Vec<u8>> = Vec::new();
     let mut warnings = Vec::new();
     let mut has_private_key = false;
     let mut private_key_labels = Vec::new();
@@ -655,6 +761,7 @@ pub fn inspect_pkcs12_bytes(
                 let info =
                     build_cert_info(certificates.len(), safe_alias, cert.as_der(), now_epoch)?;
                 certificates.push(info);
+                cert_ders.push(cert.as_der().to_vec());
             }
             KeyStoreEntry::PrivateKeyChain(chain) => {
                 has_private_key = true;
@@ -670,6 +777,7 @@ pub fn inspect_pkcs12_bytes(
                         now_epoch,
                     )?;
                     certificates.push(info);
+                    cert_ders.push(cert.as_der().to_vec());
                 }
             }
             KeyStoreEntry::Secret(_) => {
@@ -688,7 +796,7 @@ pub fn inspect_pkcs12_bytes(
             "Archive contains private key material; key bytes are never displayed.".to_string(),
         );
     }
-    let chain = build_chain_order(&certificates, &mut warnings);
+    let chain = build_chain_order(&certificates, &cert_ders, &mut warnings);
     Ok(InspectionReport {
         format: "PKCS#12 (.pfx/.p12)".to_string(),
         certificates,

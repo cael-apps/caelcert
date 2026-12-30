@@ -43,6 +43,8 @@ pub struct SopsSession {
     pub format: SopsFormat,
     pub recipients: Vec<String>,
     pub unencrypted_suffix: String,
+    pub mac_only_encrypted: bool,
+    pub encrypted_regex: Option<String>,
     pub last_modified: String,
     pub mac_valid: bool,
     pub data_key: Zeroizing<[u8; 32]>,
@@ -168,28 +170,133 @@ fn sops_decrypt_value(
 }
 
 fn value_aad(path: &str) -> String {
-    format!("{}:", path.replace('.', ":"))
+    // In getsops/sops v3, list elements inherit their parent key's AAD (no numeric index suffix).
+    let mut parts = Vec::new();
+    for seg in path.split('.') {
+        let base = seg.split('[').next().unwrap_or(seg);
+        if !base.is_empty() {
+            parts.push(base);
+        }
+    }
+    format!("{}:", parts.join(":"))
 }
 
-fn compute_mac_hex(entries: &[(String, String, Zeroizing<String>, bool)]) -> Zeroizing<String> {
-    let mut sorted: Vec<(&str, &str)> = entries
-        .iter()
-        .map(|(path, _, val, _)| (path.as_str(), val.as_str()))
-        .collect();
-    sorted.sort_by_key(|(path, _)| *path);
+fn sops_leaf_to_bytes<'a>(val: &'a str, value_type: &str) -> &'a [u8] {
+    if value_type == "bool" {
+        if val.eq_ignore_ascii_case("true") {
+            return b"True";
+        }
+        if val.eq_ignore_ascii_case("false") {
+            return b"False";
+        }
+    }
+    val.as_bytes()
+}
+
+/// Computes the getsops/sops v3 SHA-512 MAC over leaf values in exact document traversal order.
+fn compute_mac_hex(
+    entries: &[(String, String, Zeroizing<String>, bool)],
+    mac_only_encrypted: bool,
+) -> Zeroizing<String> {
     let mut hasher = Sha512::new();
-    for (path, val) in sorted {
-        hasher.update(path.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(val.as_bytes());
-        hasher.update(b"\0");
+    for (_, ty, val, is_enc) in entries {
+        if mac_only_encrypted && !*is_enc {
+            continue;
+        }
+        hasher.update(sops_leaf_to_bytes(val.as_str(), ty));
     }
     Zeroizing::new(hex::encode_upper(hasher.finalize()))
 }
 
-fn is_unencrypted_key(path: &str, suffix: &str) -> bool {
-    let leaf = path.rsplit('.').next().unwrap_or(path);
-    !suffix.is_empty() && leaf.ends_with(suffix)
+fn matches_simple_pattern(leaf: &str, pattern: &str) -> bool {
+    // Safe O(N) pattern subset supporting `|` alternation, `^`/`$` anchors, and `.*` wildcard.
+    for raw_alt in pattern.split('|') {
+        let alt = raw_alt.trim();
+        if alt.is_empty() {
+            continue;
+        }
+        let anchored_start = alt.starts_with('^');
+        let anchored_end = alt.ends_with('$');
+        let without_start = alt.strip_prefix('^').unwrap_or(alt);
+        let body = without_start.strip_suffix('$').unwrap_or(without_start);
+        if let Some((pre, post)) = body.split_once(".*") {
+            let matched = if anchored_start && anchored_end {
+                leaf.len() >= pre.len() + post.len()
+                    && leaf.starts_with(pre)
+                    && leaf.ends_with(post)
+            } else if anchored_start {
+                leaf.starts_with(pre) && leaf[pre.len()..].contains(post)
+            } else if anchored_end {
+                leaf.len() >= post.len()
+                    && leaf.ends_with(post)
+                    && leaf[..leaf.len() - post.len()].contains(pre)
+            } else {
+                leaf.find(pre)
+                    .is_some_and(|i| leaf[i + pre.len()..].contains(post))
+            };
+            if matched {
+                return true;
+            }
+        } else if anchored_start && anchored_end {
+            if leaf == body {
+                return true;
+            }
+        } else if anchored_start {
+            if leaf.starts_with(body) {
+                return true;
+            }
+        } else if anchored_end {
+            if leaf.ends_with(body) {
+                return true;
+            }
+        } else if leaf.contains(body) {
+            return true;
+        }
+    }
+    false
+}
+
+fn should_encrypt_key(path: &str, suffix: &str, encrypted_regex: Option<&str>) -> bool {
+    let raw_leaf = path.rsplit('.').next().unwrap_or(path);
+    let leaf = raw_leaf.split('[').next().unwrap_or(raw_leaf);
+    if !suffix.is_empty() && leaf.ends_with(suffix) {
+        return false;
+    }
+    if let Some(pat) = encrypted_regex.filter(|p| !p.trim().is_empty()) {
+        return matches_simple_pattern(leaf, pat);
+    }
+    true
+}
+
+fn detect_scalar_type(raw: &str) -> (&'static str, String) {
+    let t = raw.trim();
+    if t.eq_ignore_ascii_case("true") {
+        return ("bool", "true".to_string());
+    }
+    if t.eq_ignore_ascii_case("false") {
+        return ("bool", "false".to_string());
+    }
+    if t.parse::<i64>().is_ok() {
+        return ("int", t.to_string());
+    }
+    if t.parse::<f64>().is_ok() && t.contains('.') {
+        return ("float", t.to_string());
+    }
+    ("str", t.to_string())
+}
+
+fn parse_yaml_scalar_with_type(raw: &str) -> (String, String) {
+    let t = raw.trim();
+    if (t.len() >= 2 && t.starts_with('"') && t.ends_with('"'))
+        || (t.len() >= 2 && t.starts_with('\'') && t.ends_with('\''))
+    {
+        return (unquote_scalar(t), "str".to_string());
+    }
+    if t.starts_with("ENC[") {
+        return (t.to_string(), "str".to_string());
+    }
+    let (ty, val) = detect_scalar_type(t);
+    (val, ty.to_string())
 }
 
 fn detect_format(text: &str, hint: Option<SopsFormat>) -> SopsFormat {
@@ -210,12 +317,13 @@ fn detect_format(text: &str, hint: Option<SopsFormat>) -> SopsFormat {
 }
 
 struct ParsedSopsRaw {
-    entries: Vec<(String, String)>,
-    recipients: Vec<String>,
-    age_enc: String,
+    entries: Vec<(String, String, String)>, // (path, raw_val, value_type)
+    age_stanzas: Vec<(String, String)>,     // (recipient, armored_enc)
     mac: String,
     last_modified: String,
     unencrypted_suffix: String,
+    mac_only_encrypted: bool,
+    encrypted_regex: Option<String>,
 }
 
 /// Strictly bounded YAML-subset parser: rejects anchors (`&`), aliases (`*`), merge keys (`<<`),
@@ -225,17 +333,21 @@ fn parse_safe_yaml_flat(text: &str) -> Result<ParsedSopsRaw, String> {
         return Err("YAML input exceeds maximum size.".to_string());
     }
     let mut entries = Vec::new();
-    let mut recipients = Vec::new();
-    let mut age_enc_lines: Vec<String> = Vec::new();
+    let mut age_stanzas: Vec<(String, String)> = Vec::new();
     let mut mac = String::new();
     let mut last_modified = String::new();
     let mut unencrypted_suffix = DEFAULT_UNENCRYPTED_SUFFIX.to_string();
+    let mut mac_only_encrypted = false;
+    let mut encrypted_regex: Option<String> = None;
 
     let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut list_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     let mut in_sops = false;
     let mut in_age_list = false;
     let mut in_age_enc_block = false;
     let mut age_enc_indent = 0usize;
+    let mut cur_age_recipient = String::new();
     let mut cur_age_enc = String::new();
 
     for (line_idx, raw_line) in text.lines().enumerate() {
@@ -252,7 +364,10 @@ fn parse_safe_yaml_flat(text: &str) -> Result<ParsedSopsRaw, String> {
                 cur_age_enc.push('\n');
                 continue;
             } else {
-                age_enc_lines.push(std::mem::take(&mut cur_age_enc));
+                age_stanzas.push((
+                    std::mem::take(&mut cur_age_recipient),
+                    std::mem::take(&mut cur_age_enc),
+                ));
                 in_age_enc_block = false;
             }
         }
@@ -295,7 +410,13 @@ fn parse_safe_yaml_flat(text: &str) -> Result<ParsedSopsRaw, String> {
                     if let Some(rest) = trimmed.strip_prefix("- ") {
                         let kv = rest.trim();
                         if let Some(r) = kv.strip_prefix("recipient:") {
-                            recipients.push(unquote_scalar(r.trim()));
+                            if !cur_age_recipient.is_empty() && !cur_age_enc.is_empty() {
+                                age_stanzas.push((
+                                    std::mem::take(&mut cur_age_recipient),
+                                    std::mem::take(&mut cur_age_enc),
+                                ));
+                            }
+                            cur_age_recipient = unquote_scalar(r.trim());
                         } else if let Some(e) = kv.strip_prefix("enc:") {
                             let val = e.trim();
                             if val == "|" || val == "|-" {
@@ -303,13 +424,16 @@ fn parse_safe_yaml_flat(text: &str) -> Result<ParsedSopsRaw, String> {
                                 age_enc_indent = indent;
                                 cur_age_enc.clear();
                             } else {
-                                age_enc_lines.push(unquote_scalar(val));
+                                age_stanzas.push((
+                                    std::mem::take(&mut cur_age_recipient),
+                                    unquote_scalar(val),
+                                ));
                             }
                         }
                         continue;
                     }
                     if let Some(r) = trimmed.strip_prefix("recipient:") {
-                        recipients.push(unquote_scalar(r.trim()));
+                        cur_age_recipient = unquote_scalar(r.trim());
                         continue;
                     }
                     if let Some(e) = trimmed.strip_prefix("enc:") {
@@ -319,11 +443,20 @@ fn parse_safe_yaml_flat(text: &str) -> Result<ParsedSopsRaw, String> {
                             age_enc_indent = indent;
                             cur_age_enc.clear();
                         } else {
-                            age_enc_lines.push(unquote_scalar(val));
+                            age_stanzas.push((
+                                std::mem::take(&mut cur_age_recipient),
+                                unquote_scalar(val),
+                            ));
                         }
                         continue;
                     }
                     if indent <= 2 && trimmed.contains(':') {
+                        if !cur_age_recipient.is_empty() && !cur_age_enc.is_empty() {
+                            age_stanzas.push((
+                                std::mem::take(&mut cur_age_recipient),
+                                std::mem::take(&mut cur_age_enc),
+                            ));
+                        }
                         in_age_list = false;
                     }
                 }
@@ -333,6 +466,36 @@ fn parse_safe_yaml_flat(text: &str) -> Result<ParsedSopsRaw, String> {
                     last_modified = unquote_scalar(lm.trim());
                 } else if let Some(us) = trimmed.strip_prefix("unencrypted_suffix:") {
                     unencrypted_suffix = unquote_scalar(us.trim());
+                } else if let Some(moe) = trimmed.strip_prefix("mac_only_encrypted:") {
+                    mac_only_encrypted = unquote_scalar(moe.trim()).eq_ignore_ascii_case("true");
+                } else if let Some(er) = trimmed.strip_prefix("encrypted_regex:") {
+                    let s = unquote_scalar(er.trim());
+                    if !s.is_empty() {
+                        encrypted_regex = Some(s);
+                    }
+                }
+                continue;
+            }
+        }
+
+        // YAML list item: `- scalar`
+        if let Some(item_raw) = trimmed.strip_prefix("- ") {
+            while stack.last().is_some_and(|(ind, _)| *ind >= indent) {
+                stack.pop();
+            }
+            if !stack.is_empty() {
+                let prefix = stack
+                    .iter()
+                    .map(|(_, s)| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                let idx = list_counts.entry(prefix.clone()).or_insert(0);
+                let path = format!("{prefix}[{idx}]");
+                *idx += 1;
+                let (val, ty) = parse_yaml_scalar_with_type(item_raw.trim());
+                entries.push((path, val, ty));
+                if entries.len() > MAX_SOPS_KEYS {
+                    return Err(format!("YAML exceeded max key count ({MAX_SOPS_KEYS})."));
                 }
                 continue;
             }
@@ -362,7 +525,8 @@ fn parse_safe_yaml_flat(text: &str) -> Result<ParsedSopsRaw, String> {
                         .join(".");
                     format!("{prefix}.{key}")
                 };
-                entries.push((path, unquote_scalar(val)));
+                let (parsed_val, ty) = parse_yaml_scalar_with_type(val);
+                entries.push((path, parsed_val, ty));
                 if entries.len() > MAX_SOPS_KEYS {
                     return Err(format!("YAML exceeded max key count ({MAX_SOPS_KEYS})."));
                 }
@@ -370,20 +534,17 @@ fn parse_safe_yaml_flat(text: &str) -> Result<ParsedSopsRaw, String> {
         }
     }
     if in_age_enc_block && !cur_age_enc.is_empty() {
-        age_enc_lines.push(cur_age_enc);
+        age_stanzas.push((cur_age_recipient, cur_age_enc));
     }
 
-    let first_enc = age_enc_lines
-        .into_iter()
-        .find(|s| !s.trim().is_empty())
-        .unwrap_or_default();
     Ok(ParsedSopsRaw {
         entries,
-        recipients,
-        age_enc: first_enc,
+        age_stanzas,
         mac,
         last_modified,
         unencrypted_suffix,
+        mac_only_encrypted,
+        encrypted_regex,
     })
 }
 
@@ -426,11 +587,48 @@ fn yaml_quote(s: &str) -> String {
     )
 }
 
+fn flatten_json_value(
+    v: &Value,
+    path: &str,
+    depth: usize,
+    out: &mut Vec<(String, String, String)>,
+) -> Result<(), String> {
+    if depth > MAX_SOPS_DEPTH {
+        return Err(format!(
+            "JSON nesting exceeded max depth ({MAX_SOPS_DEPTH})."
+        ));
+    }
+    match v {
+        Value::Object(child) => flatten_json_object(child, path, depth + 1, out)?,
+        Value::Array(arr) => {
+            for (i, elem) in arr.iter().enumerate() {
+                let elem_path = format!("{path}[{i}]");
+                flatten_json_value(elem, &elem_path, depth + 1, out)?;
+            }
+        }
+        Value::String(s) => out.push((path.to_string(), s.clone(), "str".to_string())),
+        Value::Bool(b) => out.push((path.to_string(), b.to_string(), "bool".to_string())),
+        Value::Number(n) => {
+            let ty = if n.is_i64() || n.is_u64() {
+                "int"
+            } else {
+                "float"
+            };
+            out.push((path.to_string(), n.to_string(), ty.to_string()));
+        }
+        Value::Null => out.push((path.to_string(), "null".to_string(), "str".to_string())),
+    }
+    if out.len() > MAX_SOPS_KEYS {
+        return Err(format!("JSON exceeded max key count ({MAX_SOPS_KEYS})."));
+    }
+    Ok(())
+}
+
 fn flatten_json_object(
     obj: &Map<String, Value>,
     prefix: &str,
     depth: usize,
-    out: &mut Vec<(String, String)>,
+    out: &mut Vec<(String, String, String)>,
 ) -> Result<(), String> {
     if depth > MAX_SOPS_DEPTH {
         return Err(format!(
@@ -446,60 +644,77 @@ fn flatten_json_object(
         } else {
             format!("{prefix}.{k}")
         };
-        match v {
-            Value::Object(child) => flatten_json_object(child, &path, depth + 1, out)?,
-            Value::String(s) => out.push((path, s.clone())),
-            other => out.push((path, other.to_string())),
-        }
-        if out.len() > MAX_SOPS_KEYS {
-            return Err(format!("JSON exceeded max key count ({MAX_SOPS_KEYS})."));
-        }
+        flatten_json_value(v, &path, depth, out)?;
     }
     Ok(())
 }
 
-fn parse_env_sops(text: &str) -> (Vec<(String, String)>, Vec<String>, String, String, String) {
+fn parse_env_sops(text: &str) -> ParsedSopsRaw {
     let mut entries = Vec::new();
-    let mut recipients = Vec::new();
-    let mut age_enc = String::new();
+    let mut age_map: std::collections::BTreeMap<usize, (String, String)> =
+        std::collections::BTreeMap::new();
     let mut mac = String::new();
     let mut last_modified = String::new();
     let mut unencrypted_suffix = DEFAULT_UNENCRYPTED_SUFFIX.to_string();
+    let mut mac_only_encrypted = false;
+    let mut encrypted_regex = None;
     for line in text.lines() {
         let t = line.trim();
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
         if let Some((k, v)) = t.split_once('=') {
-            match k.trim() {
-                "sops_mac" => mac = v.trim().to_string(),
-                "sops_lastmodified" => last_modified = v.trim().to_string(),
-                "sops_unencrypted_suffix" => unencrypted_suffix = v.trim().to_string(),
-                "sops_age__list_0__map_recipient" => recipients.push(v.trim().to_string()),
-                "sops_age__list_0__map_enc" => {
-                    age_enc = v.trim().replace("\\n", "\n");
+            let key = k.trim();
+            let val = v.trim();
+            match key {
+                "sops_mac" => mac = val.to_string(),
+                "sops_lastmodified" => last_modified = val.to_string(),
+                "sops_unencrypted_suffix" => unencrypted_suffix = val.to_string(),
+                "sops_mac_only_encrypted" => {
+                    mac_only_encrypted = val.eq_ignore_ascii_case("true");
                 }
-                key if key.starts_with("sops_") => {}
-                key => entries.push((key.to_string(), v.trim().to_string())),
+                "sops_encrypted_regex" if !val.is_empty() => {
+                    encrypted_regex = Some(val.to_string());
+                }
+                _ if key.starts_with("sops_age__list_") => {
+                    if let Some(rest) = key.strip_prefix("sops_age__list_") {
+                        if let Some((idx_s, field)) = rest.split_once("__map_") {
+                            if let Ok(idx) = idx_s.parse::<usize>() {
+                                let entry = age_map.entry(idx).or_default();
+                                if field == "recipient" {
+                                    entry.0 = val.to_string();
+                                } else if field == "enc" {
+                                    entry.1 = val.replace("\\n", "\n");
+                                }
+                            }
+                        }
+                    }
+                }
+                _ if key.starts_with("sops_") => {}
+                _ => entries.push((key.to_string(), val.to_string(), "str".to_string())),
             }
         }
     }
-    (
+    ParsedSopsRaw {
         entries,
-        recipients,
-        age_enc,
+        age_stanzas: age_map.into_values().collect(),
         mac,
-        format!("{last_modified}\n{unencrypted_suffix}"),
-    )
+        last_modified,
+        unencrypted_suffix,
+        mac_only_encrypted,
+        encrypted_regex,
+    }
 }
 
-fn parse_ini_sops(text: &str) -> (Vec<(String, String)>, Vec<String>, String, String, String) {
+fn parse_ini_sops(text: &str) -> ParsedSopsRaw {
     let mut entries = Vec::new();
-    let mut recipients = Vec::new();
-    let mut age_enc = String::new();
+    let mut age_stanzas: Vec<(String, String)> = Vec::new();
+    let mut pending_rec = String::new();
     let mut mac = String::new();
     let mut last_modified = String::new();
     let mut unencrypted_suffix = DEFAULT_UNENCRYPTED_SUFFIX.to_string();
+    let mut mac_only_encrypted = false;
+    let mut encrypted_regex = None;
     let mut section = String::new();
     for line in text.lines() {
         let t = line.trim();
@@ -518,8 +733,17 @@ fn parse_ini_sops(text: &str) -> (Vec<(String, String)>, Vec<String>, String, St
                     "mac" => mac = val.to_string(),
                     "lastmodified" => last_modified = val.to_string(),
                     "unencrypted_suffix" => unencrypted_suffix = val.to_string(),
-                    "age_recipient" => recipients.push(val.to_string()),
-                    "age_enc" => age_enc = val.replace("\\n", "\n"),
+                    "mac_only_encrypted" => {
+                        mac_only_encrypted = val.eq_ignore_ascii_case("true");
+                    }
+                    "encrypted_regex" if !val.is_empty() => {
+                        encrypted_regex = Some(val.to_string());
+                    }
+                    "age_recipient" => pending_rec = val.to_string(),
+                    "age_enc" => {
+                        age_stanzas
+                            .push((std::mem::take(&mut pending_rec), val.replace("\\n", "\n")));
+                    }
                     _ => {}
                 }
             } else {
@@ -528,17 +752,19 @@ fn parse_ini_sops(text: &str) -> (Vec<(String, String)>, Vec<String>, String, St
                 } else {
                     format!("{section}.{key}")
                 };
-                entries.push((path, val.to_string()));
+                entries.push((path, val.to_string(), "str".to_string()));
             }
         }
     }
-    (
+    ParsedSopsRaw {
         entries,
-        recipients,
-        age_enc,
+        age_stanzas,
         mac,
-        format!("{last_modified}\n{unencrypted_suffix}"),
-    )
+        last_modified,
+        unencrypted_suffix,
+        mac_only_encrypted,
+        encrypted_regex,
+    }
 }
 
 fn check_json_depth(text: &str) -> Result<(), String> {
@@ -581,13 +807,33 @@ pub fn validate_sops_key_path(path: &str) -> Result<(), String> {
         c.is_control()
             || matches!(
                 c,
-                ':' | '=' | '[' | ']' | '&' | '*' | '!' | '#' | '"' | '\'' | '\\' | '`' | '\u{0}'
+                ':' | '=' | '&' | '*' | '!' | '#' | '"' | '\'' | '\\' | '`' | '\u{0}'
             )
     }) {
         return Err("SOPS key path contains disallowed characters.".to_string());
     }
-    if path.split('.').any(|seg| seg.trim().is_empty()) {
-        return Err("SOPS key path cannot contain empty segments.".to_string());
+    if path.split('.').any(|seg| {
+        if seg.trim().is_empty() {
+            return true;
+        }
+        if let Some((base, rest)) = seg.split_once('[') {
+            if base.trim().is_empty() || base.contains(']') {
+                return true;
+            }
+            let Some(digits) = rest.strip_suffix(']') else {
+                return true;
+            };
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return true;
+            }
+            !matches!(digits.parse::<usize>(), Ok(idx) if idx < MAX_SOPS_KEYS)
+        } else {
+            seg.contains(']')
+        }
+    }) {
+        return Err(
+            "SOPS key path contains empty segments or invalid list index syntax.".to_string(),
+        );
     }
     if path.contains("<<") {
         return Err("SOPS key path cannot contain YAML merge syntax.".to_string());
@@ -614,7 +860,7 @@ pub fn create_new_session(
     let mut entries = Vec::with_capacity(initial_entries.len());
     for (p, v) in initial_entries {
         validate_sops_key_path(&p)?;
-        let enc = !is_unencrypted_key(&p, &suffix);
+        let enc = should_encrypt_key(&p, &suffix, None);
         entries.push((p, "str".to_string(), Zeroizing::new(v), enc));
     }
     Ok(SopsSession {
@@ -625,6 +871,8 @@ pub fn create_new_session(
             .filter(|r| !r.is_empty())
             .collect(),
         unencrypted_suffix: suffix,
+        mac_only_encrypted: false,
+        encrypted_regex: None,
         last_modified: now,
         mac_valid: true,
         data_key,
@@ -675,75 +923,81 @@ pub fn open_sops_text(
                 .and_then(Value::as_str)
                 .unwrap_or(DEFAULT_UNENCRYPTED_SUFFIX)
                 .to_string();
-            let mut recs = Vec::new();
-            let mut enc = String::new();
+            let moe = sops
+                .get("mac_only_encrypted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let er = sops
+                .get("encrypted_regex")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let mut age_stanzas = Vec::new();
             if let Some(arr) = sops.get("age").and_then(Value::as_array) {
                 for item in arr {
-                    if let Some(r) = item.get("recipient").and_then(Value::as_str) {
-                        recs.push(r.to_string());
-                    }
-                    if enc.is_empty() {
-                        if let Some(e) = item.get("enc").and_then(Value::as_str) {
-                            enc = e.to_string();
-                        }
+                    let r = item
+                        .get("recipient")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let e = item
+                        .get("enc")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if !e.trim().is_empty() {
+                        age_stanzas.push((r, e));
                     }
                 }
             }
             ParsedSopsRaw {
                 entries,
-                recipients: recs,
-                age_enc: enc,
+                age_stanzas,
                 mac,
                 last_modified: lm,
                 unencrypted_suffix: us,
+                mac_only_encrypted: moe,
+                encrypted_regex: er,
             }
         }
-        SopsFormat::Env => {
-            let (entries, recipients, age_enc, mac, lm_and_suffix) = parse_env_sops(text);
-            let (last_modified, unencrypted_suffix) = lm_and_suffix
-                .split_once('\n')
-                .map(|(a, b)| (a.to_string(), b.to_string()))
-                .unwrap_or_else(|| (String::new(), lm_and_suffix));
-            ParsedSopsRaw {
-                entries,
-                recipients,
-                age_enc,
-                mac,
-                last_modified,
-                unencrypted_suffix,
-            }
-        }
-        SopsFormat::Ini => {
-            let (entries, recipients, age_enc, mac, lm_and_suffix) = parse_ini_sops(text);
-            let (last_modified, unencrypted_suffix) = lm_and_suffix
-                .split_once('\n')
-                .map(|(a, b)| (a.to_string(), b.to_string()))
-                .unwrap_or_else(|| (String::new(), lm_and_suffix));
-            ParsedSopsRaw {
-                entries,
-                recipients,
-                age_enc,
-                mac,
-                last_modified,
-                unencrypted_suffix,
-            }
-        }
+        SopsFormat::Env => parse_env_sops(text),
+        SopsFormat::Ini => parse_ini_sops(text),
     };
 
     let ParsedSopsRaw {
         entries: raw_entries,
-        recipients,
-        age_enc,
+        age_stanzas,
         mac: mac_enc,
         last_modified,
         unencrypted_suffix,
+        mac_only_encrypted,
+        encrypted_regex,
     } = parsed;
 
-    if age_enc.trim().is_empty() {
+    if age_stanzas.is_empty() {
         return Err("SOPS file has no 'age' encrypted data key stanza.".to_string());
     }
-    let dk_raw = decrypt_bytes(age_enc.as_bytes(), Some(age_identity), None)
-        .map_err(|e| format!("Failed to unwrap SOPS age data key: {e}"))?;
+    let recipients: Vec<String> = age_stanzas
+        .iter()
+        .map(|(r, _)| r.clone())
+        .filter(|r| !r.is_empty())
+        .collect();
+    let mut dk_opt = None;
+    let mut last_err = String::new();
+    for (_, enc) in &age_stanzas {
+        if enc.trim().is_empty() {
+            continue;
+        }
+        match decrypt_bytes(enc.as_bytes(), Some(age_identity), None) {
+            Ok(dk) => {
+                dk_opt = Some(dk);
+                break;
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    let dk_raw = dk_opt
+        .ok_or_else(|| format!("Failed to unwrap any SOPS age data key stanza: {last_err}"))?;
     if dk_raw.len() != 32 {
         return Err("Unwrapped SOPS data key must be 32 bytes.".to_string());
     }
@@ -751,13 +1005,13 @@ pub fn open_sops_text(
     data_key.copy_from_slice(&dk_raw);
 
     let mut entries = Vec::with_capacity(raw_entries.len());
-    for (path, raw_val) in raw_entries {
+    for (path, raw_val, detected_ty) in raw_entries {
         if raw_val.starts_with("ENC[") {
             let aad = value_aad(&path);
             let (plain, ty) = sops_decrypt_value(&data_key, &raw_val, aad.as_bytes())?;
             entries.push((path, ty, plain, true));
         } else {
-            entries.push((path, "str".to_string(), Zeroizing::new(raw_val), false));
+            entries.push((path, detected_ty, Zeroizing::new(raw_val), false));
         }
     }
 
@@ -766,7 +1020,7 @@ pub fn open_sops_text(
     }
     let (mac_plain, _) = sops_decrypt_value(&data_key, &mac_enc, last_modified.as_bytes())
         .map_err(|_| "SOPS MAC decryption failed (tampered metadata or wrong key).".to_string())?;
-    let expected_mac = compute_mac_hex(&entries);
+    let expected_mac = compute_mac_hex(&entries, mac_only_encrypted);
     let mac_valid = bool::from(mac_plain.as_bytes().ct_eq(expected_mac.as_bytes()));
     if !mac_valid {
         return Err(
@@ -778,6 +1032,8 @@ pub fn open_sops_text(
         format,
         recipients,
         unencrypted_suffix,
+        mac_only_encrypted,
+        encrypted_regex,
         last_modified,
         mac_valid,
         data_key,
@@ -795,61 +1051,131 @@ pub fn render_sops_encrypted(session: &SopsSession) -> Result<String, String> {
         .format(&Rfc3339)
         .unwrap_or_else(|_| "2026-01-01T00:00:00Z".to_string());
 
-    let mac_hex = compute_mac_hex(&session.entries);
-    let mac_enc = sops_encrypt_value(&session.data_key, mac_hex.as_str(), now.as_bytes(), "str")?;
-    let armored_dk_bytes =
-        encrypt_bytes(session.data_key.as_ref(), &session.recipients, None, true)?;
-    let armored_dk = String::from_utf8(armored_dk_bytes)
-        .map_err(|_| "Failed to ASCII-armor SOPS data key.".to_string())?;
-
+    let mut effective_entries: Vec<(String, String, Zeroizing<String>, bool)> =
+        Vec::with_capacity(session.entries.len());
     let mut enc_entries = Vec::with_capacity(session.entries.len());
     for (path, ty, plain, should_enc) in &session.entries {
-        if *should_enc && !is_unencrypted_key(path, &session.unencrypted_suffix) {
+        let effective_enc = *should_enc
+            && should_encrypt_key(
+                path,
+                &session.unencrypted_suffix,
+                session.encrypted_regex.as_deref(),
+            );
+        effective_entries.push((path.clone(), ty.clone(), plain.clone(), effective_enc));
+        if effective_enc {
             let aad = value_aad(path);
             let enc = sops_encrypt_value(&session.data_key, plain.as_str(), aad.as_bytes(), ty)?;
-            enc_entries.push((path.as_str(), enc, true));
+            enc_entries.push((path.as_str(), ty.as_str(), enc, true));
         } else {
-            enc_entries.push((path.as_str(), plain.as_str().to_string(), false));
+            enc_entries.push((
+                path.as_str(),
+                ty.as_str(),
+                plain.as_str().to_string(),
+                false,
+            ));
         }
+    }
+
+    let mac_hex = compute_mac_hex(&effective_entries, session.mac_only_encrypted);
+    let mac_enc = sops_encrypt_value(&session.data_key, mac_hex.as_str(), now.as_bytes(), "str")?;
+
+    // Wrap the 32-byte data key separately per recipient (supports mixing age1... and age1pq1...).
+    let mut wrapped_recipients: Vec<(&str, String)> = Vec::with_capacity(session.recipients.len());
+    for r in &session.recipients {
+        let armored_bytes = encrypt_bytes(
+            session.data_key.as_ref(),
+            std::slice::from_ref(r),
+            None,
+            true,
+        )?;
+        let armored = String::from_utf8(armored_bytes)
+            .map_err(|_| "Failed to ASCII-armor SOPS data key.".to_string())?;
+        wrapped_recipients.push((r.as_str(), armored));
     }
 
     match session.format {
         SopsFormat::Json => {
+            // Recompute MAC in exact emitted JSON traversal order (sorted object keys + list order).
             let mut root = Map::new();
-            for (path, val, _) in enc_entries {
-                insert_nested_json(&mut root, path, Value::String(val));
+            for (path, ty, val, is_enc) in &enc_entries {
+                let json_val = if *is_enc {
+                    Value::String(val.clone())
+                } else {
+                    match *ty {
+                        "bool" => Value::Bool(val.eq_ignore_ascii_case("true")),
+                        "int" => val
+                            .parse::<i64>()
+                            .map(|n| Value::Number(n.into()))
+                            .unwrap_or_else(|_| Value::String(val.clone())),
+                        "float" => val
+                            .parse::<f64>()
+                            .ok()
+                            .and_then(serde_json::Number::from_f64)
+                            .map(Value::Number)
+                            .unwrap_or_else(|| Value::String(val.clone())),
+                        _ => Value::String(val.clone()),
+                    }
+                };
+                insert_nested_json(&mut root, path, json_val);
             }
-            let age_arr: Vec<Value> = session
-                .recipients
+            // Match MAC order to the serialized JSON traversal order.
+            let mut ordered_for_mac = Vec::new();
+            let entry_map: std::collections::HashMap<
+                &str,
+                &(String, String, Zeroizing<String>, bool),
+            > = effective_entries
                 .iter()
-                .map(|r| {
+                .map(|e| (e.0.as_str(), e))
+                .collect();
+            let mut flat_order = Vec::new();
+            flatten_json_object(&root, "", 0, &mut flat_order)?;
+            for (p, _, _) in &flat_order {
+                if let Some(orig) = entry_map.get(p.as_str()) {
+                    ordered_for_mac.push((*orig).clone());
+                }
+            }
+            let mac_hex = compute_mac_hex(&ordered_for_mac, session.mac_only_encrypted);
+            let mac_enc =
+                sops_encrypt_value(&session.data_key, mac_hex.as_str(), now.as_bytes(), "str")?;
+
+            let age_arr: Vec<Value> = wrapped_recipients
+                .iter()
+                .map(|(r, armored)| {
                     serde_json::json!({
                         "recipient": r,
-                        "enc": armored_dk,
+                        "enc": armored,
                     })
                 })
                 .collect();
-            root.insert(
-                "sops".to_string(),
-                serde_json::json!({
-                    "age": age_arr,
-                    "lastmodified": now,
-                    "mac": mac_enc,
-                    "unencrypted_suffix": session.unencrypted_suffix,
-                    "version": "3.9.0",
-                }),
+            let mut sops_obj = Map::new();
+            sops_obj.insert("age".to_string(), Value::Array(age_arr));
+            if let Some(ref er) = session.encrypted_regex {
+                sops_obj.insert("encrypted_regex".to_string(), Value::String(er.clone()));
+            }
+            sops_obj.insert("lastmodified".to_string(), Value::String(now));
+            sops_obj.insert("mac".to_string(), Value::String(mac_enc));
+            if session.mac_only_encrypted {
+                sops_obj.insert("mac_only_encrypted".to_string(), Value::Bool(true));
+            }
+            sops_obj.insert(
+                "unencrypted_suffix".to_string(),
+                Value::String(session.unencrypted_suffix.clone()),
             );
+            sops_obj.insert("version".to_string(), Value::String("3.9.0".to_string()));
+            root.insert("sops".to_string(), Value::Object(sops_obj));
             serde_json::to_string_pretty(&Value::Object(root))
                 .map_err(|_| "Failed to serialize SOPS JSON.".to_string())
         }
         SopsFormat::Yaml => {
             enum YamlNode<'a> {
                 Map(std::collections::BTreeMap<&'a str, YamlNode<'a>>),
-                Leaf(&'a str, bool),
+                List(Vec<(usize, &'a str, &'a str, bool)>),
+                Leaf(&'a str, &'a str, bool),
             }
             fn insert_yaml<'a>(
                 map: &mut std::collections::BTreeMap<&'a str, YamlNode<'a>>,
                 path: &'a str,
+                ty: &'a str,
                 val: &'a str,
                 is_enc: bool,
             ) {
@@ -858,49 +1184,105 @@ pub fn render_sops_encrypted(session: &SopsSession) -> Result<String, String> {
                         .entry(head)
                         .or_insert_with(|| YamlNode::Map(std::collections::BTreeMap::new()));
                     if let YamlNode::Map(child) = entry {
-                        insert_yaml(child, tail, val, is_enc);
+                        insert_yaml(child, tail, ty, val, is_enc);
+                    }
+                } else if let Some((list_key, rest)) = path.split_once('[') {
+                    let idx = rest
+                        .strip_suffix(']')
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let entry = map
+                        .entry(list_key)
+                        .or_insert_with(|| YamlNode::List(Vec::new()));
+                    if let YamlNode::List(items) = entry {
+                        items.push((idx, ty, val, is_enc));
                     }
                 } else {
-                    map.insert(path, YamlNode::Leaf(val, is_enc));
+                    map.insert(path, YamlNode::Leaf(ty, val, is_enc));
                 }
             }
             fn emit_yaml(
                 map: &std::collections::BTreeMap<&str, YamlNode<'_>>,
                 depth: usize,
+                prefix: &str,
                 out: &mut String,
+                order: &mut Vec<String>,
             ) {
                 let indent = " ".repeat(depth * 2);
                 for (k, v) in map {
+                    let full_path = if prefix.is_empty() {
+                        (*k).to_string()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
                     match v {
-                        YamlNode::Leaf(val, is_enc) => {
-                            if *is_enc {
+                        YamlNode::Leaf(ty, val, is_enc) => {
+                            if *is_enc || matches!(*ty, "bool" | "int" | "float") {
                                 out.push_str(&format!("{indent}{k}: {val}\n"));
                             } else {
                                 out.push_str(&format!("{indent}{k}: {}\n", yaml_quote(val)));
                             }
+                            order.push(full_path);
+                        }
+                        YamlNode::List(items) => {
+                            out.push_str(&format!("{indent}{k}:\n"));
+                            let mut sorted = items.clone();
+                            sorted.sort_by_key(|(idx, _, _, _)| *idx);
+                            for (idx, ty, val, is_enc) in sorted {
+                                if is_enc || matches!(ty, "bool" | "int" | "float") {
+                                    out.push_str(&format!("{indent}  - {val}\n"));
+                                } else {
+                                    out.push_str(&format!("{indent}  - {}\n", yaml_quote(val)));
+                                }
+                                order.push(format!("{full_path}[{idx}]"));
+                            }
                         }
                         YamlNode::Map(child) => {
                             out.push_str(&format!("{indent}{k}:\n"));
-                            emit_yaml(child, depth + 1, out);
+                            emit_yaml(child, depth + 1, &full_path, out, order);
                         }
                     }
                 }
             }
             let mut tree = std::collections::BTreeMap::new();
-            for (path, val, is_enc) in &enc_entries {
-                insert_yaml(&mut tree, path, val, *is_enc);
+            for (path, ty, val, is_enc) in &enc_entries {
+                insert_yaml(&mut tree, path, ty, val, *is_enc);
             }
             let mut out = String::new();
-            emit_yaml(&tree, 0, &mut out);
+            let mut emitted_order = Vec::new();
+            emit_yaml(&tree, 0, "", &mut out, &mut emitted_order);
+
+            // Recompute MAC in exact emitted YAML traversal order.
+            let entry_map: std::collections::HashMap<
+                &str,
+                &(String, String, Zeroizing<String>, bool),
+            > = effective_entries
+                .iter()
+                .map(|e| (e.0.as_str(), e))
+                .collect();
+            let ordered_for_mac: Vec<_> = emitted_order
+                .iter()
+                .filter_map(|p| entry_map.get(p.as_str()).map(|e| (*e).clone()))
+                .collect();
+            let mac_hex = compute_mac_hex(&ordered_for_mac, session.mac_only_encrypted);
+            let mac_enc =
+                sops_encrypt_value(&session.data_key, mac_hex.as_str(), now.as_bytes(), "str")?;
+
             out.push_str("sops:\n  age:\n");
-            for r in &session.recipients {
+            for (r, armored) in &wrapped_recipients {
                 out.push_str(&format!("    - recipient: {r}\n      enc: |\n"));
-                for line in armored_dk.lines() {
+                for line in armored.lines() {
                     out.push_str(&format!("        {line}\n"));
                 }
             }
+            if let Some(ref er) = session.encrypted_regex {
+                out.push_str(&format!("  encrypted_regex: {}\n", yaml_quote(er)));
+            }
             out.push_str(&format!("  lastmodified: \"{now}\"\n"));
             out.push_str(&format!("  mac: {mac_enc}\n"));
+            if session.mac_only_encrypted {
+                out.push_str("  mac_only_encrypted: true\n");
+            }
             out.push_str(&format!(
                 "  unencrypted_suffix: {}\n  version: 3.9.0\n",
                 session.unencrypted_suffix
@@ -909,19 +1291,24 @@ pub fn render_sops_encrypted(session: &SopsSession) -> Result<String, String> {
         }
         SopsFormat::Env => {
             let mut out = String::new();
-            for (path, val, _) in enc_entries {
+            for (path, _, val, _) in enc_entries {
                 out.push_str(&format!("{path}={val}\n"));
             }
-            out.push_str(&format!(
-                "sops_age__list_0__map_recipient={}\n",
-                session.recipients[0]
-            ));
-            out.push_str(&format!(
-                "sops_age__list_0__map_enc={}\n",
-                armored_dk.replace('\n', "\\n")
-            ));
+            for (idx, (r, armored)) in wrapped_recipients.iter().enumerate() {
+                out.push_str(&format!("sops_age__list_{idx}__map_recipient={r}\n"));
+                out.push_str(&format!(
+                    "sops_age__list_{idx}__map_enc={}\n",
+                    armored.replace('\n', "\\n")
+                ));
+            }
+            if let Some(ref er) = session.encrypted_regex {
+                out.push_str(&format!("sops_encrypted_regex={er}\n"));
+            }
             out.push_str(&format!("sops_lastmodified={now}\n"));
             out.push_str(&format!("sops_mac={mac_enc}\n"));
+            if session.mac_only_encrypted {
+                out.push_str("sops_mac_only_encrypted=true\n");
+            }
             out.push_str(&format!(
                 "sops_unencrypted_suffix={}\n",
                 session.unencrypted_suffix
@@ -933,7 +1320,8 @@ pub fn render_sops_encrypted(session: &SopsSession) -> Result<String, String> {
             let mut top_level = Vec::new();
             let mut sections: std::collections::BTreeMap<&str, Vec<(&str, &str)>> =
                 std::collections::BTreeMap::new();
-            for (path, val, _) in &enc_entries {
+            let mut emitted_order = Vec::new();
+            for (path, _, val, _) in &enc_entries {
                 if let Some((sec, key)) = path.split_once('.') {
                     sections.entry(sec).or_default().push((key, val.as_str()));
                 } else {
@@ -943,18 +1331,43 @@ pub fn render_sops_encrypted(session: &SopsSession) -> Result<String, String> {
             let mut out = String::new();
             for (k, v) in top_level {
                 out.push_str(&format!("{k}={v}\n"));
+                emitted_order.push((*k).to_string());
             }
             for (sec, items) in sections {
                 out.push_str(&format!("[{sec}]\n"));
                 for (k, v) in items {
                     out.push_str(&format!("{k}={v}\n"));
+                    emitted_order.push(format!("{sec}.{k}"));
                 }
             }
+            let entry_map: std::collections::HashMap<
+                &str,
+                &(String, String, Zeroizing<String>, bool),
+            > = effective_entries
+                .iter()
+                .map(|e| (e.0.as_str(), e))
+                .collect();
+            let ordered_for_mac: Vec<_> = emitted_order
+                .iter()
+                .filter_map(|p| entry_map.get(p.as_str()).map(|e| (*e).clone()))
+                .collect();
+            let mac_hex = compute_mac_hex(&ordered_for_mac, session.mac_only_encrypted);
+            let mac_enc =
+                sops_encrypt_value(&session.data_key, mac_hex.as_str(), now.as_bytes(), "str")?;
+
             out.push_str("[sops]\n");
-            out.push_str(&format!("age_recipient={}\n", session.recipients[0]));
-            out.push_str(&format!("age_enc={}\n", armored_dk.replace('\n', "\\n")));
+            for (r, armored) in &wrapped_recipients {
+                out.push_str(&format!("age_recipient={r}\n"));
+                out.push_str(&format!("age_enc={}\n", armored.replace('\n', "\\n")));
+            }
+            if let Some(ref er) = session.encrypted_regex {
+                out.push_str(&format!("encrypted_regex={er}\n"));
+            }
             out.push_str(&format!("lastmodified={now}\n"));
             out.push_str(&format!("mac={mac_enc}\n"));
+            if session.mac_only_encrypted {
+                out.push_str("mac_only_encrypted=true\n");
+            }
             out.push_str(&format!(
                 "unencrypted_suffix={}\n",
                 session.unencrypted_suffix
@@ -972,6 +1385,23 @@ fn insert_nested_json(map: &mut Map<String, Value>, path: &str, value: Value) {
             .or_insert_with(|| Value::Object(Map::new()));
         if let Value::Object(child) = entry {
             insert_nested_json(child, tail, value);
+        }
+    } else if let Some((list_key, rest)) = path.split_once('[') {
+        let Some(idx) = rest
+            .strip_suffix(']')
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&i| i < MAX_SOPS_KEYS)
+        else {
+            return;
+        };
+        let entry = map
+            .entry(list_key.to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Value::Array(arr) = entry {
+            if arr.len() <= idx {
+                arr.resize(idx + 1, Value::Null);
+            }
+            arr[idx] = value;
         }
     } else {
         map.insert(path.to_string(), value);
