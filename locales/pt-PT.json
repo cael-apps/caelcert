@@ -1,0 +1,28 @@
+{
+  "_meta": {
+    "code": "pt-PT",
+    "name": "Portuguese (Portugal)",
+    "nativeName": "Português (Portugal)",
+    "dir": "ltr",
+    "fallback": "pt-BR"
+  },
+  "strings": {
+    "caelcert.menu.file": "Ficheiro",
+    "caelcert.menu.file_aria": "Menu Ficheiro",
+    "caelcert.menu.view": "Ver",
+    "caelcert.menu.view_aria": "Menu Ver",
+    "caelcert.menu.fullscreen": "Alternar ecrã inteiro",
+    "caelcert.certs.open_file": "Abrir ficheiro (.pem/.der/.csr/.pfx/.p12)…",
+    "caelcert.ssh.open_file": "Abrir ficheiro de configuração…",
+    "caelcert.ssh.hosts_title": "Anfitriões ({count}, {files} ficheiro(s))",
+    "caelcert.vault.import_file": "Importar ficheiro .env…",
+    "caelcert.sops.title": "Editor de ficheiros encriptados SOPS (backend age)",
+    "caelcert.sops.recipient_label": "Destinatário(s) (para novo ficheiro)",
+    "caelcert.sops.open_file": "Abrir ficheiro SOPS…",
+    "caelcert.age.encrypt_file": "Encriptar ficheiro…",
+    "caelcert.age.decrypt_file": "Desencriptar ficheiro…",
+    "caelcert.age.file_saved": "Guardado ({mode}): {filename}",
+    "caelcert.verify.artifact_placeholder": "Texto do artefacto (ou utilize 'Verificar ficheiro local…' abaixo)…",
+    "caelcert.verify.verify_file": "Verificar ficheiro local…"
+  }
+}

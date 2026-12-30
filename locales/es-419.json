@@ -1,0 +1,13 @@
+{
+  "_meta": {
+    "code": "es-419",
+    "name": "Spanish (Latin America)",
+    "nativeName": "Español (Latinoamérica)",
+    "dir": "ltr",
+    "fallback": "es-ES"
+  },
+  "strings": {
+    "caelcert.certs.p12_placeholder": "Contraseña PKCS#12 (opcional, borrada de la memoria)",
+    "caelcert.prefs.match_titlebar_desc": "Tiñe la barra de título de Windows para que coincida con el tema activo."
+  }
+}

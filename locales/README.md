@@ -11,7 +11,7 @@ Because automated checks cannot catch every idiom, tone nuance, or domain-specif
 
 ## Contributing Fixes
 
-- **App-specific strings (`<app>.*`):** Open a GitHub Issue or pull request editing `locales/<tag>.json` in this repository.
+- **App-specific strings (`caelcert.*`):** Open a GitHub Issue or pull request editing `locales/<tag>.json` in this repository.
 - **Shared UI strings (`common.*`):** Shared menus, Preferences, About dialog, Command Palette, and accessibility labels live in [`cael-apps/cael-kit`](https://github.com/cael-apps/cael-kit) under `crates/cael-core/locales/<tag>.json`.
 
 ## Immediate Local Override (No Rebuild Needed)
@@ -21,9 +21,9 @@ You can test or use your own corrections immediately:
 1. Open **Preferences → Language → Export Current Locale…** (or **Export Translation Template…** for English).
 2. Edit the exported `<tag>.json` file with your changes.
 3. Save it into your user or publisher-wide shared drop-in folder:
-   - **Windows (app-specific):** `%APPDATA%\Cael\Cael<Tool>\locales\<tag>.json`
+   - **Windows (app-specific):** `%APPDATA%\Cael\CaelCert\locales\<tag>.json`
    - **Windows (shared):** `%APPDATA%\Cael\locales\<tag>.json`
-   - **Linux (app-specific):** `~/.config/cael/cael<tool>/locales/<tag>.json`
+   - **Linux (app-specific):** `~/.config/cael/caelcert/locales/<tag>.json`
    - **Linux (shared):** `~/.config/cael/locales/<tag>.json`
 4. Click **Reload Locales** in **Preferences → Language**.
 

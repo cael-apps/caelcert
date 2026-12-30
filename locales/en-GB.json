@@ -1,0 +1,13 @@
+{
+  "_meta": {
+    "code": "en-GB",
+    "name": "English (UK)",
+    "nativeName": "English (UK)",
+    "dir": "ltr",
+    "fallback": "en-US"
+  },
+  "strings": {
+    "caelcert.prefs.match_titlebar": "Match Titlebar Colour",
+    "caelcert.prefs.match_titlebar_desc": "Tint the Windows caption bar to match the active theme."
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "_meta": {
+    "code": "de-CH",
+    "name": "German (Switzerland)",
+    "nativeName": "Deutsch (Schweiz)",
+    "dir": "ltr",
+    "fallback": "de-DE"
+  },
+  "strings": {
+    "caelcert.certs.p12_placeholder": "PKCS#12-Passwort (optional, im Speicher genullt)"
+  }
+}

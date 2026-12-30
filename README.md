@@ -35,6 +35,10 @@ python -I scripts/ci/check_locales.py locales
 python -I ui-test/run_ui_test.py
 ```
 
+## Localization
+
+CaelCert ships **66 offline built-in locales** compiled into the binary (no network fetches). Non-English built-in catalogs were initially AI-translated and validated against structural, placeholder, RTL/BiDi, and terminology checks; native-speaker corrections and local drop-in overrides are welcome — see [`locales/README.md`](locales/README.md).
+
 ## Privacy & Zero-Network Policy
 
 CaelCert compiles **zero** third-party HTTP, TLS, or socket client crates (`tests/integration/zero_network_test.rs` asserts this against `Cargo.lock`). Pasted certificates, JWTs, private keys, `.env` secrets, and decrypted SOPS entries cannot leave your machine. Only explicit, user-triggered **Check for Updates…** in the About dialog invokes `cael_core::updater`'s OS HTTP stack (WinHTTP on Windows, `curl` on Linux).
