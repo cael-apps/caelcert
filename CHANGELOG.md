@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-29
+
 ### Added
 - Initial **CaelCert** (`v0.1.0`) workbench built on `cael-kit v0.10.0` (`tao` + `wry` + vanilla JS/CSS).
 - Zero-network dependency guard (`tests/integration/zero_network_test.rs`) enforcing zero third-party HTTP/socket/TLS client crates in `Cargo.lock`.
