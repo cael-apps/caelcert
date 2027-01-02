@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Bumped version to `0.2.0` (`Cargo.toml`, `build.rs`, `assets/app.js`, `ui-test/mock.js`).
+- Updated `cael-kit` to `v0.11.0` and patched `zbus` in `Cargo.lock` (`RUSTSEC-2026-0752`).
 - Aligned `src/config.rs` defaults with `cael-app-template` constants (`ACCENT_VALUE_DEFAULT`, `FONT_VALUE_DEFAULT`, `DEFAULT_ZOOM_PERCENT`).
 - Hardened keyboard accessibility and RTL isolation: added `Home`/`End` navigation on `#tool-nav`, `F6`/`Shift+F6` landmark focus cycling, `>= 24×24px` `.btn-compact` hit targets, scrollable `.table-wrapper` containers and contextual `aria-label`s on Vault/SOPS row buttons, and explicit LTR isolation on `.field-textarea`, `.code-block`, and `.mono`.
 - Updated CLI Tier 2B help output (`EXIT CODES`, `EXAMPLES`, `--no-color` acceptance) and enabled strict 66-locale validation (`--strict`) in GitHub Actions, Forgejo CI, and `README.md`.
