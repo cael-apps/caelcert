@@ -1,3 +1,6 @@
+use argon2::{Algorithm, Argon2, Params, Version};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use cael_core::storage::{atomic_write_file, read_bytes_capped};
 use cael_core::util::ensure_safe_dir;
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
@@ -14,6 +17,93 @@ pub const MAX_KEYS_PER_PROFILE: usize = 1024;
 pub const MAX_ENV_IMPORT_BYTES: usize = 1024 * 1024;
 pub const KEYRING_SERVICE: &str = "Cael.CaelCert";
 pub const KEYRING_ACCOUNT: &str = "env-vault-master-key-v1";
+
+pub const BACKUP_FORMAT_V1: &str = "caelcert-vault-backup-v1";
+pub const MIN_BACKUP_PASSPHRASE_CHARS: usize = 12;
+pub const DEFAULT_ARGON2_M_KIB: u32 = 65_536;
+pub const DEFAULT_ARGON2_T_COST: u32 = 3;
+pub const DEFAULT_ARGON2_P_COST: u32 = 1;
+pub const MIN_ARGON2_M_KIB: u32 = 8_192;
+pub const MAX_ARGON2_M_KIB: u32 = 262_144;
+pub const MAX_ARGON2_T_COST: u32 = 16;
+pub const MAX_ARGON2_P_COST: u32 = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct VaultBackupKdf {
+    algorithm: String,
+    version: u32,
+    m_cost_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
+    salt_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct VaultBackupEnvelope {
+    format: String,
+    kdf: VaultBackupKdf,
+    cipher: String,
+    nonce_b64: String,
+    ciphertext_b64: String,
+}
+
+pub type VaultEntryList = Vec<(String, Zeroizing<String>)>;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VaultBackupExportStats {
+    pub profile_count: usize,
+    pub key_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VaultBackupImportReport {
+    pub profiles_imported: usize,
+    pub keys_added: usize,
+    pub keys_updated: usize,
+    pub keys_skipped: usize,
+}
+
+fn validate_argon2_params(m_kib: u32, t_cost: u32, p_cost: u32) -> Result<(), String> {
+    if !(MIN_ARGON2_M_KIB..=MAX_ARGON2_M_KIB).contains(&m_kib) {
+        return Err(format!(
+            "Unsupported Argon2id memory cost ({m_kib} KiB; allowed {MIN_ARGON2_M_KIB}–{MAX_ARGON2_M_KIB})."
+        ));
+    }
+    if !(1..=MAX_ARGON2_T_COST).contains(&t_cost) {
+        return Err(format!(
+            "Unsupported Argon2id time cost ({t_cost}; allowed 1–{MAX_ARGON2_T_COST})."
+        ));
+    }
+    if !(1..=MAX_ARGON2_P_COST).contains(&p_cost) {
+        return Err(format!(
+            "Unsupported Argon2id parallelism ({p_cost}; allowed 1–{MAX_ARGON2_P_COST})."
+        ));
+    }
+    Ok(())
+}
+
+fn derive_argon2id_key(
+    passphrase: &Zeroizing<String>,
+    salt: &[u8; 16],
+    m_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
+) -> Result<Zeroizing<[u8; 32]>, String> {
+    validate_argon2_params(m_kib, t_cost, p_cost)?;
+    let params = Params::new(m_kib, t_cost, p_cost, Some(32))
+        .map_err(|_| "Invalid Argon2id parameters.".to_string())?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut key = Zeroizing::new([0u8; 32]);
+    argon2
+        .hash_password_into(passphrase.as_bytes(), salt, key.as_mut())
+        .map_err(|_| "Argon2id key derivation failed.".to_string())?;
+    Ok(key)
+}
+
+fn backup_aad(m_kib: u32, t_cost: u32, p_cost: u32, salt_b64: &str, nonce_b64: &str) -> Vec<u8> {
+    format!("{BACKUP_FORMAT_V1}|argon2id|19|{m_kib}|{t_cost}|{p_cost}|{salt_b64}|{nonce_b64}")
+        .into_bytes()
+}
 
 pub trait KeyStore: Send + Sync {
     fn get_master_key(&self) -> Result<Option<Zeroizing<[u8; 32]>>, String>;
@@ -283,6 +373,253 @@ impl<K: KeyStore> EnvVault<K> {
             .and_then(|m| m.get(key))
             .ok_or_else(|| "Vault entry not found.".to_string())?;
         Ok(Zeroizing::new(val.clone()))
+    }
+
+    pub fn load_profile_entries(&self, profile: &str) -> Result<Option<VaultEntryList>, String> {
+        validate_profile_name(profile)?;
+        let data = self.load_data()?;
+        let Some(map) = data.profiles.get(profile) else {
+            return Ok(None);
+        };
+        let entries = map
+            .iter()
+            .map(|(k, v)| (k.clone(), Zeroizing::new(v.clone())))
+            .collect();
+        Ok(Some(entries))
+    }
+
+    pub fn export_encrypted_backup(
+        &self,
+        profile_filter: Option<&str>,
+        passphrase: &Zeroizing<String>,
+    ) -> Result<(Vec<u8>, VaultBackupExportStats), String> {
+        self.export_encrypted_backup_with_params(
+            profile_filter,
+            passphrase,
+            DEFAULT_ARGON2_M_KIB,
+            DEFAULT_ARGON2_T_COST,
+            DEFAULT_ARGON2_P_COST,
+        )
+    }
+
+    pub fn export_encrypted_backup_with_params(
+        &self,
+        profile_filter: Option<&str>,
+        passphrase: &Zeroizing<String>,
+        m_kib: u32,
+        t_cost: u32,
+        p_cost: u32,
+    ) -> Result<(Vec<u8>, VaultBackupExportStats), String> {
+        if passphrase.chars().count() < MIN_BACKUP_PASSPHRASE_CHARS {
+            return Err(format!(
+                "Backup passphrase must be at least {MIN_BACKUP_PASSPHRASE_CHARS} characters."
+            ));
+        }
+        validate_argon2_params(m_kib, t_cost, p_cost)?;
+
+        let data = self.load_data()?;
+        let mut export = VaultData::default();
+        if let Some(filter) = profile_filter.map(str::trim).filter(|s| !s.is_empty()) {
+            validate_profile_name(filter)?;
+            let Some(map) = data.profiles.get(filter) else {
+                return Err(format!("Vault profile '{filter}' not found."));
+            };
+            export.profiles.insert(filter.to_string(), map.clone());
+        } else {
+            export.profiles = data.profiles.clone();
+        }
+        let profile_count = export.profiles.len();
+        let key_count: usize = export.profiles.values().map(BTreeMap::len).sum();
+        if profile_count == 0 || key_count == 0 {
+            return Err("Nothing to export (vault selection is empty).".to_string());
+        }
+
+        let plaintext = Zeroizing::new(
+            serde_json::to_vec(&export)
+                .map_err(|_| "Failed to serialize vault backup.".to_string())?,
+        );
+        let mut salt = [0u8; 16];
+        getrandom::fill(&mut salt)
+            .map_err(|_| "OS CSPRNG failed while generating backup salt.".to_string())?;
+        let mut nonce_bytes = [0u8; 24];
+        getrandom::fill(&mut nonce_bytes)
+            .map_err(|_| "OS CSPRNG failed while generating backup nonce.".to_string())?;
+
+        let salt_b64 = STANDARD.encode(salt);
+        let nonce_b64 = STANDARD.encode(nonce_bytes);
+        let aad = backup_aad(m_kib, t_cost, p_cost, &salt_b64, &nonce_b64);
+        let key = derive_argon2id_key(passphrase, &salt, m_kib, t_cost, p_cost)?;
+        let cipher = XChaCha20Poly1305::new(&Key::from(*key));
+        let nonce = XNonce::from(nonce_bytes);
+
+        let mut ct = Zeroizing::new(plaintext.to_vec());
+        let tag = cipher
+            .encrypt_inout_detached(&nonce, &aad, ct.as_mut_slice().into())
+            .map_err(|_| "Vault backup encryption failed.".to_string())?;
+        let mut combined = Vec::with_capacity(ct.len() + tag.len());
+        combined.extend_from_slice(&ct);
+        combined.extend_from_slice(tag.as_slice());
+
+        let env = VaultBackupEnvelope {
+            format: BACKUP_FORMAT_V1.to_string(),
+            kdf: VaultBackupKdf {
+                algorithm: "argon2id".to_string(),
+                version: 19,
+                m_cost_kib: m_kib,
+                t_cost,
+                p_cost,
+                salt_b64,
+            },
+            cipher: "xchacha20poly1305".to_string(),
+            nonce_b64,
+            ciphertext_b64: STANDARD.encode(&combined),
+        };
+        let bytes = serde_json::to_vec_pretty(&env)
+            .map_err(|_| "Failed to encode vault backup envelope.".to_string())?;
+        Ok((
+            bytes,
+            VaultBackupExportStats {
+                profile_count,
+                key_count,
+            },
+        ))
+    }
+
+    pub fn import_encrypted_backup(
+        &self,
+        raw: &[u8],
+        passphrase: &Zeroizing<String>,
+        overwrite_existing: bool,
+    ) -> Result<VaultBackupImportReport, String> {
+        if raw.is_empty() {
+            return Err("Vault backup file is empty.".to_string());
+        }
+        if raw.len() as u64 > MAX_VAULT_BYTES {
+            return Err("Vault backup file exceeds maximum allowed size.".to_string());
+        }
+        if passphrase.is_empty() {
+            return Err("Backup passphrase is required.".to_string());
+        }
+
+        let env: VaultBackupEnvelope = serde_json::from_slice(raw)
+            .map_err(|_| "Invalid vault backup envelope JSON.".to_string())?;
+        if env.format != BACKUP_FORMAT_V1 {
+            return Err("Unsupported vault backup format.".to_string());
+        }
+        if env.cipher != "xchacha20poly1305" {
+            return Err("Unsupported vault backup cipher.".to_string());
+        }
+        if env.kdf.algorithm != "argon2id" || env.kdf.version != 19 {
+            return Err("Unsupported vault backup KDF.".to_string());
+        }
+        validate_argon2_params(env.kdf.m_cost_kib, env.kdf.t_cost, env.kdf.p_cost)?;
+
+        let salt_vec = STANDARD
+            .decode(env.kdf.salt_b64.trim())
+            .map_err(|_| "Invalid backup salt encoding.".to_string())?;
+        if salt_vec.len() != 16 {
+            return Err("Invalid backup salt length.".to_string());
+        }
+        let mut salt = [0u8; 16];
+        salt.copy_from_slice(&salt_vec);
+
+        let nonce_vec = STANDARD
+            .decode(env.nonce_b64.trim())
+            .map_err(|_| "Invalid backup nonce encoding.".to_string())?;
+        if nonce_vec.len() != 24 {
+            return Err("Invalid backup nonce length.".to_string());
+        }
+        let nonce = XNonce::try_from(nonce_vec.as_slice())
+            .map_err(|_| "Invalid backup nonce.".to_string())?;
+
+        let ct_and_tag = STANDARD
+            .decode(env.ciphertext_b64.trim())
+            .map_err(|_| "Invalid backup ciphertext encoding.".to_string())?;
+        if ct_and_tag.len() < 16 {
+            return Err("Backup ciphertext is truncated.".to_string());
+        }
+
+        let aad = backup_aad(
+            env.kdf.m_cost_kib,
+            env.kdf.t_cost,
+            env.kdf.p_cost,
+            &env.kdf.salt_b64,
+            &env.nonce_b64,
+        );
+        let key = derive_argon2id_key(
+            passphrase,
+            &salt,
+            env.kdf.m_cost_kib,
+            env.kdf.t_cost,
+            env.kdf.p_cost,
+        )?;
+        let cipher = XChaCha20Poly1305::new(&Key::from(*key));
+        let split = ct_and_tag.len() - 16;
+        let mut buf = Zeroizing::new(ct_and_tag[..split].to_vec());
+        let tag = chacha20poly1305::Tag::try_from(&ct_and_tag[split..])
+            .map_err(|_| "Invalid backup auth tag.".to_string())?;
+        cipher
+            .decrypt_inout_detached(&nonce, &aad, buf.as_mut_slice().into(), &tag)
+            .map_err(|_| {
+                "Vault backup decryption failed (wrong passphrase or tampered backup).".to_string()
+            })?;
+
+        let imported: VaultData = serde_json::from_slice(&buf)
+            .map_err(|_| "Decrypted vault backup payload is malformed.".to_string())?;
+        if imported.profiles.len() > MAX_PROFILES {
+            return Err(format!(
+                "Vault backup exceeds maximum profile count ({MAX_PROFILES})."
+            ));
+        }
+        for (pname, entries) in &imported.profiles {
+            validate_profile_name(pname)?;
+            if entries.len() > MAX_KEYS_PER_PROFILE {
+                return Err(format!(
+                    "Profile '{pname}' in backup exceeds {MAX_KEYS_PER_PROFILE} keys."
+                ));
+            }
+            for k in entries.keys() {
+                validate_env_key(k)?;
+            }
+        }
+
+        let mut current = self.load_data()?;
+        let mut keys_added = 0usize;
+        let mut keys_updated = 0usize;
+        let mut keys_skipped = 0usize;
+        let profiles_imported = imported.profiles.len();
+
+        for (pname, entries) in &imported.profiles {
+            if !current.profiles.contains_key(pname) && current.profiles.len() >= MAX_PROFILES {
+                return Err(format!("Vault supports at most {MAX_PROFILES} profiles."));
+            }
+            let target = current.profiles.entry(pname.clone()).or_default();
+            for (k, v) in entries {
+                if target.contains_key(k) {
+                    if overwrite_existing {
+                        target.insert(k.clone(), v.clone());
+                        keys_updated += 1;
+                    } else {
+                        keys_skipped += 1;
+                    }
+                } else {
+                    if target.len() >= MAX_KEYS_PER_PROFILE {
+                        return Err(format!(
+                            "Profile '{pname}' exceeds {MAX_KEYS_PER_PROFILE} keys."
+                        ));
+                    }
+                    target.insert(k.clone(), v.clone());
+                    keys_added += 1;
+                }
+            }
+        }
+        self.save_data(&current)?;
+        Ok(VaultBackupImportReport {
+            profiles_imported,
+            keys_added,
+            keys_updated,
+            keys_skipped,
+        })
     }
 
     pub fn import_env_bytes(&self, profile: &str, raw: &[u8]) -> Result<EnvParseReport, String> {

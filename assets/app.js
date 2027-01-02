@@ -64,6 +64,7 @@
     vaultRevealed: {},
     vaultImported: null,
     vaultDiff: null,
+    vaultBackupStatus: null,
     sops: null,
     sopsRevealed: {},
     sopsPreview: "",
@@ -215,12 +216,18 @@
       btn.tabIndex = active ? 0 : -1;
       btn.addEventListener("click", () => selectTab(tool.id));
       btn.addEventListener("keydown", (e) => {
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
           e.preventDefault();
-          const nextIdx =
-            e.key === "ArrowDown"
-              ? (idx + 1) % TOOLS.length
-              : (idx - 1 + TOOLS.length) % TOOLS.length;
+          let nextIdx = idx;
+          if (e.key === "ArrowDown") {
+            nextIdx = (idx + 1) % TOOLS.length;
+          } else if (e.key === "ArrowUp") {
+            nextIdx = (idx - 1 + TOOLS.length) % TOOLS.length;
+          } else if (e.key === "Home") {
+            nextIdx = 0;
+          } else if (e.key === "End") {
+            nextIdx = TOOLS.length - 1;
+          }
           const nextTool = TOOLS[nextIdx];
           selectTab(nextTool.id);
           document.getElementById(`tab-${nextTool.id}`)?.focus();
@@ -288,13 +295,40 @@
     dl.appendChild(el("dd", mono ? "mono" : "", v));
   }
 
+  function makeTableRegion(captionId, captionText, columns, rows) {
+    const wrap = el("div", "table-wrapper");
+    wrap.tabIndex = 0;
+    wrap.setAttribute("role", "region");
+    wrap.setAttribute("aria-labelledby", captionId);
+    const tbl = el("table", "data-table");
+    const cap = el("caption", "table-caption", captionText);
+    cap.id = captionId;
+    tbl.appendChild(cap);
+    const thead = el("thead");
+    const hr = el("tr");
+    columns.forEach((h) => {
+      const th = el("th", "", h);
+      th.setAttribute("scope", "col");
+      hr.appendChild(th);
+    });
+    thead.appendChild(hr);
+    tbl.appendChild(thead);
+    const tbody = el("tbody");
+    rows.forEach((r) => {
+      tbody.appendChild(r);
+    });
+    tbl.appendChild(tbody);
+    wrap.appendChild(tbl);
+    return wrap;
+  }
+
   function renderCertsPanel(root) {
     root.appendChild(
       makeHeader(
         tStr("caelcert.certs.title", "X.509 & PKCS Inspector"),
         tStr(
           "caelcert.certs.desc",
-          "Inspect PEM, DER, CSR, and PKCS#12 (.pfx/.p12) bundles locally with chain signature verification and NIST PQC OID detection. Private key contents are never displayed.",
+          "Inspect PEM, DER, CSR, CRL, OCSP responses, and PKCS#12 (.pfx/.p12) bundles locally with chain signature verification and NIST PQC OID detection. Private key contents are never displayed.",
         ),
       ),
     );
@@ -304,7 +338,10 @@
     const card = el("section", "card");
     const ta = makeTextarea(
       "cert-input",
-      tStr("caelcert.certs.input_placeholder", "Paste PEM certificate chain, CSR, or Base64 DER…"),
+      tStr(
+        "caelcert.certs.input_placeholder",
+        "Paste PEM certificate chain, CSR, CRL, OCSP response, or Base64 DER…",
+      ),
       true,
     );
     const pw = makeInput(
@@ -321,7 +358,7 @@
     );
     actions.appendChild(
       makeBtn(
-        tStr("caelcert.certs.open_file", "Open File (.pem/.der/.csr/.pfx/.p12)…"),
+        tStr("caelcert.certs.open_file", "Open File (.pem/.der/.csr/.crl/.ocsp/.pfx/.p12)…"),
         "btn-secondary",
         () => {
           clearError("certs");
@@ -330,7 +367,9 @@
         },
       ),
     );
-    card.appendChild(makeField(tStr("caelcert.certs.input_label", "Certificate / CSR Input"), ta));
+    card.appendChild(
+      makeField(tStr("caelcert.certs.input_label", "Certificate / CSR / CRL / OCSP Input"), ta),
+    );
     card.appendChild(makeField(tStr("caelcert.certs.p12_label", "PKCS#12 Password"), pw));
     card.appendChild(actions);
     root.appendChild(card);
@@ -338,16 +377,25 @@
     const rep = state.certReport;
     if (!rep) return;
 
+    const crls = Array.isArray(rep.crls) ? rep.crls : [];
+    const ocsps = Array.isArray(rep.ocsp_responses) ? rep.ocsp_responses : [];
+
     const sum = el("section", "card");
     sum.appendChild(
       el(
         "h2",
         "card-title",
-        tStr("caelcert.certs.report_title", "Report — {format} ({certs} cert(s), {csrs} CSR(s))", {
-          format: rep.format,
-          certs: rep.certificates.length,
-          csrs: rep.csrs.length,
-        }),
+        tStr(
+          "caelcert.certs.report_title_ext",
+          "Report — {format} ({certs} cert(s), {csrs} CSR(s), {crls} CRL(s), {ocsps} OCSP)",
+          {
+            format: rep.format,
+            certs: rep.certificates.length,
+            csrs: rep.csrs.length,
+            crls: crls.length,
+            ocsps: ocsps.length,
+          },
+        ),
       ),
     );
     if (rep.warnings && rep.warnings.length > 0) {
@@ -487,6 +535,180 @@
           );
         });
         cc.appendChild(ul);
+      }
+      root.appendChild(cc);
+    });
+
+    crls.forEach((crl) => {
+      const cc = el("section", "card");
+      cc.setAttribute("data-filter-text", `${crl.issuer} ${crl.crl_number || ""}`);
+      cc.appendChild(
+        el(
+          "h3",
+          "card-title",
+          tStr("caelcert.certs.crl_title", "CRL #{num} — {issuer} [{status}]", {
+            num: crl.index + 1,
+            issuer: crl.issuer,
+            status: crl.freshness_status.replace(/_/g, " ").toUpperCase(),
+          }),
+        ),
+      );
+      const qLabel =
+        crl.quantum_status === "post_quantum"
+          ? tStr("caelcert.common.quantum_pq", "Post-Quantum (NIST PQC)")
+          : tStr("caelcert.common.quantum_classical", "Classical");
+      const dl = el("dl", "kv-list");
+      addKv(dl, tStr("caelcert.certs.issuer", "Issuer"), crl.issuer);
+      addKv(dl, tStr("caelcert.certs.crl_version", "CRL Version"), `v${crl.version}`);
+      if (crl.crl_number) {
+        addKv(dl, tStr("caelcert.certs.crl_number", "CRL Number"), crl.crl_number, true);
+      }
+      addKv(
+        dl,
+        tStr("caelcert.certs.validity", "Validity"),
+        `${crl.this_update} → ${crl.next_update || "—"}`,
+      );
+      addKv(dl, tStr("caelcert.certs.sig_alg", "Signature Alg"), crl.signature_algorithm);
+      addKv(dl, tStr("caelcert.common.quantum_status", "Quantum Status"), qLabel);
+      if (crl.signature_verified_by_bundle_issuer !== null) {
+        addKv(
+          dl,
+          tStr("caelcert.certs.issuer_sig", "Issuer Signature"),
+          crl.signature_verified_by_bundle_issuer
+            ? tStr("caelcert.common.verified", "VERIFIED")
+            : tStr("caelcert.common.failed", "FAILED"),
+        );
+      }
+      addKv(dl, tStr("caelcert.certs.sha256", "SHA-256"), crl.sha256_fingerprint, true);
+      cc.appendChild(dl);
+      if (crl.matched_bundle_cert_serials && crl.matched_bundle_cert_serials.length > 0) {
+        cc.appendChild(
+          el(
+            "div",
+            "status-banner err",
+            tStr(
+              "caelcert.certs.crl_match_warn",
+              "Revokes certificate(s) in this bundle: {serials}",
+              {
+                serials: crl.matched_bundle_cert_serials.join(", "),
+              },
+            ),
+          ),
+        );
+      }
+      if (crl.warnings && crl.warnings.length > 0) {
+        const ul = el("ul", "warn-list");
+        crl.warnings.forEach((w) => {
+          ul.appendChild(
+            el("li", "", tStr("caelcert.common.warning_prefix", "Warning: {msg}", { msg: w })),
+          );
+        });
+        cc.appendChild(ul);
+      }
+      if (crl.revoked_entries && crl.revoked_entries.length > 0) {
+        const rows = crl.revoked_entries.map((entry) => {
+          const tr = el("tr");
+          tr.appendChild(el("td", "mono", entry.serial_hex));
+          tr.appendChild(el("td", "mono", entry.revocation_date));
+          tr.appendChild(el("td", "", entry.reason || "—"));
+          return tr;
+        });
+        cc.appendChild(
+          makeTableRegion(
+            `crl-cap-${crl.index}`,
+            tStr("caelcert.certs.crl_revoked_caption", "Revoked certificates ({count})", {
+              count: crl.total_revoked,
+            }),
+            [
+              tStr("caelcert.certs.serial", "Serial"),
+              tStr("caelcert.certs.col_revoked_at", "Revocation Date"),
+              tStr("caelcert.certs.col_reason", "Reason"),
+            ],
+            rows,
+          ),
+        );
+      }
+      root.appendChild(cc);
+    });
+
+    ocsps.forEach((ocsp) => {
+      const cc = el("section", "card");
+      cc.appendChild(
+        el(
+          "h3",
+          "card-title",
+          tStr("caelcert.certs.ocsp_title", "OCSP Response #{num} [{status}]", {
+            num: ocsp.index + 1,
+            status: ocsp.response_status.toUpperCase(),
+          }),
+        ),
+      );
+      const dl = el("dl", "kv-list");
+      if (ocsp.response_type) {
+        addKv(dl, tStr("caelcert.certs.ocsp_type", "Response Type"), ocsp.response_type, true);
+      }
+      if (ocsp.responder_id) {
+        addKv(dl, tStr("caelcert.certs.ocsp_responder", "Responder ID"), ocsp.responder_id, true);
+      }
+      if (ocsp.produced_at) {
+        addKv(dl, tStr("caelcert.certs.ocsp_produced", "Produced At"), ocsp.produced_at);
+      }
+      if (ocsp.signature_algorithm) {
+        addKv(dl, tStr("caelcert.certs.sig_alg", "Signature Alg"), ocsp.signature_algorithm);
+      }
+      if (ocsp.signature_verified !== null) {
+        addKv(
+          dl,
+          tStr("caelcert.certs.ocsp_sig", "Response Signature"),
+          ocsp.signature_verified
+            ? tStr("caelcert.common.verified", "VERIFIED")
+            : tStr("caelcert.common.failed", "FAILED"),
+        );
+      }
+      cc.appendChild(dl);
+      if (ocsp.warnings && ocsp.warnings.length > 0) {
+        const ul = el("ul", "warn-list");
+        ocsp.warnings.forEach((w) => {
+          ul.appendChild(
+            el("li", "", tStr("caelcert.common.warning_prefix", "Warning: {msg}", { msg: w })),
+          );
+        });
+        cc.appendChild(ul);
+      }
+      if (ocsp.single_responses && ocsp.single_responses.length > 0) {
+        const rows = ocsp.single_responses.map((sr) => {
+          const tr = el("tr");
+          tr.appendChild(el("td", "mono", sr.serial_hex));
+          const stCell = el("td");
+          const pillCls =
+            sr.cert_status === "good"
+              ? "pill ok"
+              : sr.cert_status === "revoked"
+                ? "pill err"
+                : "pill warn";
+          stCell.appendChild(el("span", pillCls, sr.cert_status.toUpperCase()));
+          tr.appendChild(stCell);
+          tr.appendChild(el("td", "mono", sr.this_update));
+          tr.appendChild(el("td", "mono", sr.next_update || "—"));
+          tr.appendChild(el("td", "", sr.revocation_reason || "—"));
+          return tr;
+        });
+        cc.appendChild(
+          makeTableRegion(
+            `ocsp-cap-${ocsp.index}`,
+            tStr("caelcert.certs.ocsp_table_caption", "OCSP single responses ({count})", {
+              count: ocsp.single_responses.length,
+            }),
+            [
+              tStr("caelcert.certs.serial", "Serial"),
+              tStr("caelcert.certs.col_status", "Status"),
+              tStr("caelcert.certs.col_this_update", "This Update"),
+              tStr("caelcert.certs.col_next_update", "Next Update"),
+              tStr("caelcert.certs.col_reason", "Reason"),
+            ],
+            rows,
+          ),
+        );
       }
       root.appendChild(cc);
     });
@@ -827,6 +1049,16 @@
         postIpc({ action: "audit_ssh_file" });
       }),
     );
+    actions.appendChild(
+      makeBtn(
+        tStr("caelcert.ssh.open_known_hosts", "Open known_hosts File…"),
+        "btn-secondary",
+        () => {
+          clearError("ssh");
+          postIpc({ action: "audit_known_hosts_file" });
+        },
+      ),
+    );
     card.appendChild(actions);
 
     const cfgTa = makeTextarea(
@@ -842,12 +1074,23 @@
       ),
       false,
     );
+    const khTa = makeTextarea(
+      "ssh-known-hosts-text",
+      tStr("caelcert.ssh.known_hosts_placeholder", "Or paste known_hosts line(s)…"),
+      false,
+    );
     card.appendChild(makeField(tStr("caelcert.ssh.config_label", "SSH Config Text"), cfgTa));
     card.appendChild(makeField(tStr("caelcert.ssh.pubkey_label", "Public Key(s)"), pubTa));
+    card.appendChild(makeField(tStr("caelcert.ssh.known_hosts_label", "known_hosts Text"), khTa));
     card.appendChild(
       makeBtn(tStr("caelcert.ssh.audit_text", "Audit Pasted Text"), "btn-secondary", () => {
         clearError("ssh");
-        postIpc({ action: "audit_ssh_text", config_text: cfgTa.value, pubkeys_text: pubTa.value });
+        postIpc({
+          action: "audit_ssh_text",
+          config_text: cfgTa.value,
+          pubkeys_text: pubTa.value,
+          known_hosts_text: khTa.value,
+        });
       }),
     );
     root.appendChild(card);
@@ -938,30 +1181,11 @@
 
     if (r.public_keys.length > 0) {
       const kc = el("section", "card");
-      kc.appendChild(
-        el(
-          "h3",
-          "card-title",
-          tStr("caelcert.ssh.pubkeys_title", "Public Keys ({count})", {
-            count: r.public_keys.length,
-          }),
-        ),
-      );
-      const tbl = el("table", "data-table");
-      const thead = el("thead");
-      const hr = el("tr");
-      [
-        tStr("caelcert.ssh.col_source", "Source"),
-        tStr("caelcert.ssh.col_alg", "Algorithm"),
-        tStr("caelcert.ssh.col_fp", "SHA-256 Fingerprint"),
-        tStr("caelcert.ssh.col_findings", "Findings"),
-      ].forEach((h) => {
-        hr.appendChild(el("th", "", h));
+      const kTitle = tStr("caelcert.ssh.pubkeys_title", "Public Keys ({count})", {
+        count: r.public_keys.length,
       });
-      thead.appendChild(hr);
-      tbl.appendChild(thead);
-      const tbody = el("tbody");
-      r.public_keys.forEach((k) => {
+      kc.appendChild(el("h3", "card-title", kTitle));
+      const rows = r.public_keys.map((k) => {
         const tr = el("tr");
         tr.setAttribute(
           "data-filter-text",
@@ -970,12 +1194,98 @@
         tr.appendChild(el("td", "mono", k.source));
         tr.appendChild(el("td", "mono", k.algorithm));
         tr.appendChild(el("td", "mono", k.fingerprint_sha256));
+        const ageText =
+          typeof k.age_days === "number"
+            ? `${k.age_days}d (${k.rotation_status || "ok"})`
+            : tStr("caelcert.ssh.age_unknown", "unknown");
+        tr.appendChild(el("td", "", ageText));
         tr.appendChild(el("td", "", k.warnings.join(" | ") || tStr("caelcert.common.ok", "OK")));
-        tbody.appendChild(tr);
+        return tr;
       });
-      tbl.appendChild(tbody);
-      kc.appendChild(tbl);
+      kc.appendChild(
+        makeTableRegion(
+          "ssh-pubkeys-cap",
+          kTitle,
+          [
+            tStr("caelcert.ssh.col_source", "Source"),
+            tStr("caelcert.ssh.col_alg", "Algorithm"),
+            tStr("caelcert.ssh.col_fp", "SHA-256 Fingerprint"),
+            tStr("caelcert.ssh.col_age", "Age / Rotation"),
+            tStr("caelcert.ssh.col_findings", "Findings"),
+          ],
+          rows,
+        ),
+      );
       root.appendChild(kc);
+    }
+
+    const khList = Array.isArray(r.known_hosts) ? r.known_hosts : [];
+    const khSum = r.known_hosts_summary;
+    if (khList.length > 0 && khSum) {
+      const khc = el("section", "card");
+      const khTitle = tStr(
+        "caelcert.ssh.known_hosts_title",
+        "known_hosts Hygiene ({total} entries)",
+        { total: khSum.total_entries },
+      );
+      khc.appendChild(el("h3", "card-title", khTitle));
+      khc.appendChild(
+        el(
+          "div",
+          khSum.conflict_count > 0 || khSum.weak_key_count > 0
+            ? "status-banner warn"
+            : "status-banner ok",
+          tStr(
+            "caelcert.ssh.known_hosts_summary",
+            "Hashed: {hashed} | Unhashed: {unhashed} | Weak: {weak} | Conflicts: {conflicts} | Duplicates: {dups}",
+            {
+              hashed: khSum.hashed_count,
+              unhashed: khSum.unhashed_count,
+              weak: khSum.weak_key_count,
+              conflicts: khSum.conflict_count,
+              dups: khSum.duplicate_count,
+            },
+          ),
+        ),
+      );
+      const rows = khList.map((e) => {
+        const tr = el("tr");
+        tr.setAttribute(
+          "data-filter-text",
+          `${e.hosts.join(" ")} ${e.algorithm} ${e.fingerprint_sha256}`,
+        );
+        tr.appendChild(el("td", "mono", e.hosts.join(", ")));
+        tr.appendChild(el("td", "mono", e.marker || "—"));
+        tr.appendChild(
+          el(
+            "td",
+            "",
+            e.hashed
+              ? tStr("caelcert.ssh.hashed_yes", "Yes")
+              : tStr("caelcert.ssh.hashed_no", "No"),
+          ),
+        );
+        tr.appendChild(el("td", "mono", e.algorithm));
+        tr.appendChild(el("td", "mono", e.fingerprint_sha256));
+        tr.appendChild(el("td", "", e.warnings.join(" | ") || tStr("caelcert.common.ok", "OK")));
+        return tr;
+      });
+      khc.appendChild(
+        makeTableRegion(
+          "ssh-kh-cap",
+          khTitle,
+          [
+            tStr("caelcert.ssh.col_host", "Host"),
+            tStr("caelcert.ssh.col_marker", "Marker"),
+            tStr("caelcert.ssh.col_hashed", "Hashed"),
+            tStr("caelcert.ssh.col_alg", "Algorithm"),
+            tStr("caelcert.ssh.col_fp", "SHA-256 Fingerprint"),
+            tStr("caelcert.ssh.col_findings", "Findings"),
+          ],
+          rows,
+        ),
+      );
+      root.appendChild(khc);
     }
   }
 
@@ -1059,6 +1369,96 @@
     );
     root.appendChild(card);
 
+    const backupCard = el("section", "card");
+    backupCard.appendChild(
+      el(
+        "h3",
+        "card-title",
+        tStr(
+          "caelcert.vault.backup_title",
+          "Encrypted Backup & Restore (Argon2id + XChaCha20-Poly1305)",
+        ),
+      ),
+    );
+    const bpGroup = el("div", "field-group");
+    const bpLbl = el(
+      "label",
+      "field-label",
+      tStr("caelcert.vault.backup_pass_label", "Backup Passphrase"),
+    );
+    bpLbl.htmlFor = "vault-backup-pass";
+    const bpHint = el(
+      "span",
+      "field-hint",
+      tStr("caelcert.vault.backup_pass_hint", "Minimum 12 characters; never stored on disk."),
+    );
+    bpHint.id = "vault-backup-hint";
+    const bpInput = makeInput("vault-backup-pass", "password", "");
+    bpInput.autocomplete = "new-password";
+    bpInput.setAttribute("aria-describedby", "vault-backup-hint");
+    bpGroup.appendChild(bpLbl);
+    bpGroup.appendChild(bpHint);
+    bpGroup.appendChild(bpInput);
+    backupCard.appendChild(bpGroup);
+
+    const owRow = el("div", "check-row");
+    const owCb = document.createElement("input");
+    owCb.id = "vault-backup-overwrite";
+    owCb.type = "checkbox";
+    const owLbl = el(
+      "label",
+      "",
+      tStr("caelcert.vault.backup_overwrite", "Overwrite existing keys on restore"),
+    );
+    owLbl.htmlFor = "vault-backup-overwrite";
+    owRow.appendChild(owCb);
+    owRow.appendChild(owLbl);
+    backupCard.appendChild(owRow);
+
+    const bpActions = el("div", "row-wrap");
+    bpActions.appendChild(
+      makeBtn(
+        tStr("caelcert.vault.backup_export_all", "Export All Profiles…"),
+        "btn-primary",
+        () => {
+          clearError("vault");
+          postIpc({ action: "vault_export_backup", profile: null, passphrase: bpInput.value });
+          bpInput.value = "";
+        },
+      ),
+    );
+    bpActions.appendChild(
+      makeBtn(
+        tStr("caelcert.vault.backup_export_one", "Export Selected Profile…"),
+        "btn-secondary",
+        () => {
+          clearError("vault");
+          postIpc({
+            action: "vault_export_backup",
+            profile: profInput.value.trim() || "default",
+            passphrase: bpInput.value,
+          });
+          bpInput.value = "";
+        },
+      ),
+    );
+    bpActions.appendChild(
+      makeBtn(tStr("caelcert.vault.backup_import", "Restore Backup…"), "btn-secondary", () => {
+        clearError("vault");
+        postIpc({
+          action: "vault_import_backup",
+          passphrase: bpInput.value,
+          overwrite_existing: owCb.checked,
+        });
+        bpInput.value = "";
+      }),
+    );
+    backupCard.appendChild(bpActions);
+    if (state.vaultBackupStatus) {
+      backupCard.appendChild(el("div", "status-banner ok", state.vaultBackupStatus));
+    }
+    root.appendChild(backupCard);
+
     if (state.vaultDiff) {
       const d = state.vaultDiff;
       const dc = el("section", "card");
@@ -1096,16 +1496,10 @@
     state.vaultProfiles.forEach((p) => {
       const pc = el("section", "card");
       const hdr = el("div", "row-wrap");
-      hdr.appendChild(
-        el(
-          "h3",
-          "card-title",
-          tStr("caelcert.vault.profile_title", "Profile: {name} ({count} key(s))", {
-            name: p.name,
-            count: p.keys.length,
-          }),
-        ),
-      );
+      const entryCount = tStr("caelcert.count.entries", "{count} entries", {
+        count: p.keys.length,
+      });
+      hdr.appendChild(el("h3", "card-title", `${p.name} — ${entryCount}`));
       hdr.appendChild(
         makeBtn(
           tStr("caelcert.vault.delete_profile", "Delete Profile"),
@@ -1116,6 +1510,8 @@
         ),
       );
       pc.appendChild(hdr);
+      const wrap = el("div", "table-wrapper");
+      wrap.tabIndex = 0;
       const tbl = el("table", "data-table");
       const tbody = el("tbody");
       p.keys.forEach((k) => {
@@ -1131,38 +1527,39 @@
           ),
         );
         const act = el("td", "row-wrap");
-        act.appendChild(
-          makeBtn(
-            state.vaultRevealed[rk] !== undefined
-              ? tStr("caelcert.common.hide", "Hide")
-              : tStr("caelcert.common.reveal", "Reveal"),
-            "btn-secondary btn-compact",
-            () => {
-              if (state.vaultRevealed[rk] !== undefined) {
-                delete state.vaultRevealed[rk];
-                renderPanel();
-              } else {
-                postIpc({ action: "vault_reveal_entry", profile: p.name, key: k });
-              }
-            },
-          ),
-        );
-        act.appendChild(
-          makeBtn(tStr("caelcert.common.copy", "Copy"), "btn-secondary btn-compact", () => {
-            postIpc({ action: "vault_copy_entry", profile: p.name, key: k });
-          }),
-        );
-        act.appendChild(
-          makeBtn(tStr("caelcert.common.delete", "Delete"), "btn-danger btn-compact", () => {
+        const revealLabel =
+          state.vaultRevealed[rk] !== undefined
+            ? tStr("caelcert.common.hide", "Hide")
+            : tStr("caelcert.common.reveal", "Reveal");
+        const revealBtn = makeBtn(revealLabel, "btn-secondary btn-compact", () => {
+          if (state.vaultRevealed[rk] !== undefined) {
             delete state.vaultRevealed[rk];
-            postIpc({ action: "vault_delete_entry", profile: p.name, key: k });
-          }),
-        );
+            renderPanel();
+          } else {
+            postIpc({ action: "vault_reveal_entry", profile: p.name, key: k });
+          }
+        });
+        revealBtn.setAttribute("aria-label", `${revealLabel}: ${k}`);
+        act.appendChild(revealBtn);
+        const copyLabel = tStr("caelcert.common.copy", "Copy");
+        const copyBtn = makeBtn(copyLabel, "btn-secondary btn-compact", () => {
+          postIpc({ action: "vault_copy_entry", profile: p.name, key: k });
+        });
+        copyBtn.setAttribute("aria-label", `${copyLabel}: ${k}`);
+        act.appendChild(copyBtn);
+        const delLabel = tStr("caelcert.common.delete", "Delete");
+        const delBtn = makeBtn(delLabel, "btn-danger btn-compact", () => {
+          delete state.vaultRevealed[rk];
+          postIpc({ action: "vault_delete_entry", profile: p.name, key: k });
+        });
+        delBtn.setAttribute("aria-label", `${delLabel}: ${k}`);
+        act.appendChild(delBtn);
         tr.appendChild(act);
         tbody.appendChild(tr);
       });
       tbl.appendChild(tbody);
-      pc.appendChild(tbl);
+      wrap.appendChild(tbl);
+      pc.appendChild(wrap);
       root.appendChild(pc);
     });
   }
@@ -1305,6 +1702,8 @@
       }),
     );
 
+    const wrap = el("div", "table-wrapper");
+    wrap.tabIndex = 0;
     const tbl = el("table", "data-table");
     const tbody = el("tbody");
     state.sops.entries.forEach((entry, idx) => {
@@ -1321,39 +1720,40 @@
       );
       const act = el("td", "row-wrap");
       if (entry.encrypted) {
-        act.appendChild(
-          makeBtn(
-            state.sopsRevealed[idx] !== undefined
-              ? tStr("caelcert.common.hide", "Hide")
-              : tStr("caelcert.common.reveal", "Reveal"),
-            "btn-secondary btn-compact",
-            () => {
-              if (state.sopsRevealed[idx] !== undefined) {
-                delete state.sopsRevealed[idx];
-                renderPanel();
-              } else {
-                postIpc({ action: "sops_reveal_entry", index: idx });
-              }
-            },
-          ),
-        );
+        const revealLabel =
+          state.sopsRevealed[idx] !== undefined
+            ? tStr("caelcert.common.hide", "Hide")
+            : tStr("caelcert.common.reveal", "Reveal");
+        const revealBtn = makeBtn(revealLabel, "btn-secondary btn-compact", () => {
+          if (state.sopsRevealed[idx] !== undefined) {
+            delete state.sopsRevealed[idx];
+            renderPanel();
+          } else {
+            postIpc({ action: "sops_reveal_entry", index: idx });
+          }
+        });
+        revealBtn.setAttribute("aria-label", `${revealLabel}: ${entry.path}`);
+        act.appendChild(revealBtn);
       }
-      act.appendChild(
-        makeBtn(tStr("caelcert.common.copy", "Copy"), "btn-secondary btn-compact", () => {
-          postIpc({ action: "sops_copy_entry", index: idx });
-        }),
-      );
-      act.appendChild(
-        makeBtn(tStr("caelcert.common.delete", "Delete"), "btn-danger btn-compact", () => {
-          delete state.sopsRevealed[idx];
-          postIpc({ action: "sops_delete_entry", index: idx });
-        }),
-      );
+      const copyLabel = tStr("caelcert.common.copy", "Copy");
+      const copyBtn = makeBtn(copyLabel, "btn-secondary btn-compact", () => {
+        postIpc({ action: "sops_copy_entry", index: idx });
+      });
+      copyBtn.setAttribute("aria-label", `${copyLabel}: ${entry.path}`);
+      act.appendChild(copyBtn);
+      const delLabel = tStr("caelcert.common.delete", "Delete");
+      const delBtn = makeBtn(delLabel, "btn-danger btn-compact", () => {
+        delete state.sopsRevealed[idx];
+        postIpc({ action: "sops_delete_entry", index: idx });
+      });
+      delBtn.setAttribute("aria-label", `${delLabel}: ${entry.path}`);
+      act.appendChild(delBtn);
       tr.appendChild(act);
       tbody.appendChild(tr);
     });
     tbl.appendChild(tbody);
-    sc.appendChild(tbl);
+    wrap.appendChild(tbl);
+    sc.appendChild(wrap);
     root.appendChild(sc);
 
     if (state.sopsPreview) {
@@ -2250,6 +2650,52 @@
         },
       },
       {
+        id: "performance",
+        label: tStr("caelcert.prefs.performance", "Performance"),
+        render: (panel) => {
+          panel.textContent = "";
+          panel.appendChild(
+            el("h3", "prefs-section-title", tStr("caelcert.prefs.performance", "Performance")),
+          );
+          const makePerfCheck = (id, key, label, desc) => {
+            const row = el("div", "prefs-row");
+            const lbl = el("label", "pop-check");
+            const cb = document.createElement("input");
+            cb.id = id;
+            cb.type = "checkbox";
+            cb.checked = Boolean(state.config[key]);
+            cb.addEventListener("change", () => setPref(key, cb.checked));
+            lbl.appendChild(cb);
+            lbl.appendChild(el("span", "", label));
+            row.appendChild(lbl);
+            if (desc) row.appendChild(el("div", "prefs-desc", desc));
+            return row;
+          };
+          panel.appendChild(
+            makePerfCheck(
+              "pref-show-ram",
+              "show_ram_metrics",
+              tStr("caelcert.prefs.show_ram_metrics", "Show memory metrics in status bar"),
+              tStr(
+                "caelcert.prefs.show_ram_metrics_desc",
+                "Off by default; zero polling occurs when disabled.",
+              ),
+            ),
+          );
+          panel.appendChild(
+            makePerfCheck(
+              "pref-gpu",
+              "gpu_acceleration",
+              tStr("caelcert.prefs.gpu_acceleration", "GPU Acceleration (restart required)"),
+              tStr(
+                "caelcert.prefs.gpu_acceleration_desc",
+                "Use hardware compositing for WebView rendering (uses additional GPU memory).",
+              ),
+            ),
+          );
+        },
+      },
+      {
         id: "security",
         label: tStr("caelcert.prefs.security", "Security"),
         render: (panel) => {
@@ -2320,7 +2766,7 @@
     if (!UI) return;
     UI.openAboutModal({
       name: boot.app_name || "CaelCert",
-      version: boot.version || "0.1.0",
+      version: boot.version || "0.2.0",
       description: boot.description || "",
       iconUrl: "/icon-128.png",
       repoUrl: boot.repo_url || "https://github.com/cael-apps/caelcert",
@@ -2385,6 +2831,7 @@
       case "config_updated":
         if (msg.config) {
           state.config = { ...msg.config };
+          if (!state.config.show_ram_metrics) state.lastRamText = "";
           applyZoom();
           applySidebar();
           applyFonts();
@@ -2553,6 +3000,35 @@
         state.vaultDiff = msg.report;
         renderPanel();
         break;
+      case "vault_backup_exported":
+        clearError("vault");
+        state.vaultBackupStatus = tStr(
+          "caelcert.vault.backup_exported_msg",
+          "Exported {profiles} profile(s), {keys} key(s) to {file}.",
+          {
+            profiles: msg.profile_count,
+            keys: msg.key_count,
+            file: msg.filename,
+          },
+        );
+        UI?.showToast?.(state.vaultBackupStatus);
+        renderPanel();
+        break;
+      case "vault_backup_imported":
+        clearError("vault");
+        state.vaultBackupStatus = tStr(
+          "caelcert.vault.backup_imported_msg",
+          "Restored {profiles} profile(s): +{added} added, ~{updated} updated, {skipped} skipped.",
+          {
+            profiles: msg.report.profiles_imported,
+            added: msg.report.keys_added,
+            updated: msg.report.keys_updated,
+            skipped: msg.report.keys_skipped,
+          },
+        );
+        UI?.showToast?.(state.vaultBackupStatus);
+        renderPanel();
+        break;
       case "sops_loaded":
         clearError("sops");
         state.sops = msg;
@@ -2597,6 +3073,50 @@
     }
   };
 
+  function cycleLandmarkFocus(reverse) {
+    const modalIds = ["prefs-modal", "about-modal", "palette-modal", "app-dialog"];
+    const modalOpen = modalIds.some((id) => {
+      const m = document.getElementById(id);
+      return m && !m.classList.contains("hidden");
+    });
+    if (modalOpen) return false;
+
+    const landmarks = [];
+    const toolbar = document.getElementById("toolbar");
+    if (toolbar) {
+      const target = toolbar.querySelector(
+        "button:not([disabled]), [tabindex]:not([tabindex='-1']):not([disabled])",
+      );
+      if (target) landmarks.push({ container: toolbar, target });
+    }
+    const sidebar = document.getElementById("sidebar");
+    if (sidebar && !sidebar.classList.contains("hidden")) {
+      const target =
+        sidebar.querySelector(".nav-tab[tabindex='0']") ||
+        sidebar.querySelector(".nav-tab") ||
+        sidebar;
+      landmarks.push({ container: sidebar, target });
+    }
+    const mainPane = document.getElementById("main-pane");
+    if (mainPane) {
+      landmarks.push({ container: mainPane, target: mainPane });
+    }
+    if (landmarks.length === 0) return false;
+
+    const active = document.activeElement;
+    const currentIdx = landmarks.findIndex((lm) => lm.container.contains(active));
+    let nextIdx;
+    if (currentIdx === -1) {
+      nextIdx = reverse ? landmarks.length - 1 : 0;
+    } else {
+      nextIdx = reverse
+        ? (currentIdx - 1 + landmarks.length) % landmarks.length
+        : (currentIdx + 1) % landmarks.length;
+    }
+    landmarks[nextIdx].target.focus();
+    return true;
+  }
+
   document.addEventListener("keydown", (e) => {
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
@@ -2627,6 +3147,10 @@
     } else if (mod && e.shiftKey && key === "p") {
       e.preventDefault();
       postIpc({ action: "toggle_always_on_top" });
+    } else if (e.key === "F6") {
+      if (cycleLandmarkFocus(e.shiftKey)) {
+        e.preventDefault();
+      }
     } else if (e.key === "F11") {
       e.preventDefault();
       postIpc({ action: "toggle_fullscreen" });

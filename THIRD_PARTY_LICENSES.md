@@ -29,6 +29,7 @@ CaelCert is licensed under the MIT License (`LICENSE`). It embeds the following 
 | `hmac` | MIT OR Apache-2.0 | JWT `HS256` / `HS384` / `HS512` MAC verification |
 | `aes-gcm` | Apache-2.0 OR MIT | SOPS v3 AES-256-GCM value and MAC encryption/decryption |
 | `chacha20poly1305` | Apache-2.0 OR MIT | XChaCha20-Poly1305 AEAD `.env` vault sealing |
+| `argon2` | MIT OR Apache-2.0 | Argon2id key derivation for encrypted `.env` vault backup bundles |
 | `time` | MIT OR Apache-2.0 | RFC 3339 and UTC timestamp formatting/checks |
 | `x509-parser` | MIT OR Apache-2.0 | X.509 certificate, CSR, ASN.1 DER, and chain signature verification |
 | `rcgen` | MIT OR Apache-2.0 | Local development Root CA and leaf certificate generation |

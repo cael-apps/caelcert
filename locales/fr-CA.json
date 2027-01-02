@@ -7,6 +7,7 @@
     "fallback": "fr-FR"
   },
   "strings": {
-    "caelcert.prefs.backdrop_blur_desc": "Floute l’arrière-plan derrière les fenêtres modales (utilise plus de GPU/CPU)."
+    "caelcert.prefs.backdrop_blur_desc": "Floute l’arrière-plan derrière les fenêtres modales (utilise plus de GPU/CPU).",
+    "caelcert.prefs.show_ram_metrics_desc": "Désactivé par défaut; aucune interrogation lorsque désactivé."
   }
 }

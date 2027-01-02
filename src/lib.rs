@@ -1,4 +1,5 @@
 pub mod age_wb;
+pub mod cli;
 pub mod clipboard;
 pub mod codecs;
 pub mod config;
@@ -28,7 +29,7 @@ pub const META: AppMeta = AppMeta {
     prog_id: "CaelCert.Document",
     file_type_name: "Certificate or Encrypted File",
     file_extensions: &[
-        ".pem", ".crt", ".cer", ".der", ".csr", ".pfx", ".p12", ".age",
+        ".pem", ".crt", ".cer", ".der", ".csr", ".crl", ".ocsp", ".ors", ".pfx", ".p12", ".age",
     ],
     mime_types: &[
         "application/x-x509-ca-cert",

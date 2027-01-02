@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-02
+
+### Added
+- **`caelcert run` & `caelcert profiles` CLI helper:** Inject OS-keychain `.env` vault secrets directly into a child process environment in memory without writing plaintext `.env` files to disk (`--profile|-p`, `--no-override`, `--allow-missing`, strict `--` separator so child flags pass verbatim, direct spawn with zero shell invocation, Windows parent-console attach on release builds). `caelcert profiles` lists profile names and key counts only.
+- **Encrypted Vault Backup & Restore (Argon2id + XChaCha20-Poly1305):** Export all profiles or a single profile to a passphrase-protected `.caelvault` bundle (minimum 12-character passphrase, canonical AAD binding KDF parameters/version/salt/nonce, strict pre-KDF DoS parameter bounds) and restore with merge or overwrite modes.
+- **Offline CRL & OCSP Response Inspector:** Parse X.509 v2 CRLs (PEM/DER, freshness status, CRL number, reason codes, issuer signature verification, bundle certificate serial cross-check) and RFC 6960 OCSP responses (PEM/DER, `BasicOCSPResponse` single statuses, responder ID, embedded certs, signature verification) directly inside the Certificates tab.
+- **Read-Only SSH `known_hosts` Hygiene & Key-Age Auditor:** Parse `known_hosts` files or pasted text (hashed vs. unhashed hostnames, `@cert-authority`/`@revoked` markers, bare `*` wildcards, weak keys, duplicates, conflicting fingerprints) and show `.pub` key file age rotation guidance (365d / 730d thresholds).
+- **README Screenshots:** Captured PII-free Light and Dark `docs/screenshots/{light,dark}.png` via `scripts/capture_screenshots.py`.
+- **Preferences → Performance Category:** Exposed `show_ram_metrics` status-bar toggle (zero polling when off) and `gpu_acceleration` toggle (restart required) with full 66-locale translations and CLDR plural key `caelcert.count.entries`.
+
+### Changed
+- Bumped version to `0.2.0` (`Cargo.toml`, `build.rs`, `assets/app.js`, `ui-test/mock.js`).
+- Aligned `src/config.rs` defaults with `cael-app-template` constants (`ACCENT_VALUE_DEFAULT`, `FONT_VALUE_DEFAULT`, `DEFAULT_ZOOM_PERCENT`).
+- Hardened keyboard accessibility and RTL isolation: added `Home`/`End` navigation on `#tool-nav`, `F6`/`Shift+F6` landmark focus cycling, `>= 24×24px` `.btn-compact` hit targets, scrollable `.table-wrapper` containers and contextual `aria-label`s on Vault/SOPS row buttons, and explicit LTR isolation on `.field-textarea`, `.code-block`, and `.mono`.
+- Updated CLI Tier 2B help output (`EXIT CODES`, `EXAMPLES`, `--no-color` acceptance) and enabled strict 66-locale validation (`--strict`) in GitHub Actions, Forgejo CI, and `README.md`.
+- Adopted accessible `.table-wrapper` sticky-header table regions (`role="region"`, `<caption>`, `<th scope="col">`) and explicit form hint wiring (`aria-describedby`) across Certificates, SSH Audit, and `.env` Vault backup controls.
+- Extended all 66 locale catalogs with the new `v0.2.0` `caelcert.*` keys.
+
 ## [0.1.0] - 2026-12-29
 
 ### Added

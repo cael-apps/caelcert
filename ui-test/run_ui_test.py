@@ -83,11 +83,11 @@ def run_suite(shell_dir: Path) -> int:
                     arg=tab_id,
                 )
 
-            # Certs PQC & chain signature verified rendering
+            # Certs PQC, chain signature verified, CRL & OCSP rendering
             page.click("#tab-certs")
             page.fill("#cert-input", "mock-pem")
             page.locator("#panel-root button", has_text="Inspect Text").click()
-            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('Post-Quantum (NIST PQC)') && document.getElementById('panel-root').innerText.includes('sig verified')")
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('Post-Quantum (NIST PQC)') && document.getElementById('panel-root').innerText.includes('sig verified') && document.getElementById('panel-root').innerText.includes('keyCompromise') && document.getElementById('panel-root').innerText.includes('OCSP')")
 
             # JWT decode rendering
             page.click("#tab-jwt")
@@ -99,14 +99,14 @@ def run_suite(shell_dir: Path) -> int:
             page.locator("#panel-root button", has_text="Generate Bundle").click()
             sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('ecdsa_p256')")
 
-            # SSH PQ KEX detection rendering
+            # SSH PQ KEX, key age, and known_hosts hygiene rendering
             page.click("#tab-ssh")
             page.locator("#panel-root button", has_text="Audit Pasted Text").click()
-            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('mlkem768x25519-sha256')")
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('mlkem768x25519-sha256') && document.getElementById('panel-root').innerText.includes('410d') && document.getElementById('panel-root').innerText.includes('known_hosts Hygiene')")
 
-            # Vault Reveal / Hide / tab-switch clears revealed secret
+            # Vault Reveal / Hide / tab-switch clears revealed secret + Backup UI
             page.click("#tab-vault")
-            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('API_KEY')")
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('API_KEY') && document.getElementById('vault-backup-pass') !== null")
             assert "MOCK_REVEALED_SECRET_42" not in page.locator("#panel-root").inner_text()
             page.locator("#panel-root button", has_text="Reveal").click()
             sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('MOCK_REVEALED_SECRET_42')")
@@ -117,6 +117,10 @@ def run_suite(shell_dir: Path) -> int:
             page.click("#tab-codecs")
             page.click("#tab-vault")
             sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('API_KEY') && !document.getElementById('panel-root').innerText.includes('MOCK_REVEALED_SECRET_42')")
+            page.fill("#vault-backup-pass", "correct horse battery staple")
+            page.locator("#panel-root button", has_text="Export All Profiles").click()
+            sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('mock-vault.caelvault')")
+            assert page.input_value("#vault-backup-pass") == ""
 
             # SOPS session rendering
             page.click("#tab-sops")
@@ -140,6 +144,27 @@ def run_suite(shell_dir: Path) -> int:
             sess.wait_js(page, "() => document.getElementById('panel-root').innerText.includes('aGVsbG8=')")
 
             page.click("#tab-certs")
+
+            sess.step("sidebar tablist Home/End and F6/Shift+F6 landmark cycling")
+            page.locator("#tab-certs").focus()
+            page.keyboard.press("End")
+            sess.wait_js(
+                page,
+                "() => document.getElementById('tab-codecs')?.getAttribute('aria-selected') === 'true' && document.activeElement?.id === 'tab-codecs'",
+            )
+            page.keyboard.press("Home")
+            sess.wait_js(
+                page,
+                "() => document.getElementById('tab-certs')?.getAttribute('aria-selected') === 'true' && document.activeElement?.id === 'tab-certs'",
+            )
+            page.keyboard.press("F6")
+            sess.wait_js(page, "() => document.activeElement?.id === 'main-pane'")
+            page.keyboard.press("F6")
+            sess.wait_js(page, "() => Boolean(document.getElementById('toolbar')?.contains(document.activeElement))")
+            page.keyboard.press("Shift+F6")
+            sess.wait_js(page, "() => document.activeElement?.id === 'main-pane'")
+            page.keyboard.press("Shift+F6")
+            sess.wait_js(page, "() => Boolean(document.getElementById('sidebar')?.contains(document.activeElement))")
 
             page.click("#btn-sidebar")
             sess.wait_js(page, "() => document.getElementById('sidebar').classList.contains('hidden')")
@@ -236,6 +261,29 @@ def run_suite(shell_dir: Path) -> int:
             page.click("#btn-themes-reload")
             sess.wait_js(page, "() => window.__MOCK.calls.some(c => c.action === 'reload_themes')")
 
+            page.click('[data-prefs-tab="performance"]')
+            sess.wait_js(
+                page,
+                "() => Boolean(document.getElementById('pref-show-ram') && document.getElementById('pref-gpu'))",
+            )
+            page.check("#pref-show-ram")
+            sess.wait_js(
+                page,
+                "() => window.__MOCK.calls.some(c => c.action === 'request_ram_metrics') && (document.getElementById('status-bar')?.innerText || '').includes('RAM')",
+            )
+            page.uncheck("#pref-show-ram")
+            sess.wait_js(
+                page,
+                "() => !window.__MOCK.config.show_ram_metrics && !(document.getElementById('status-bar')?.innerText || '').includes('RAM')",
+            )
+            page.check("#pref-gpu")
+            sess.wait_js(
+                page,
+                "() => window.__MOCK.calls.some(c => c.action === 'set_pref' && c.key === 'gpu_acceleration' && c.value === true)",
+            )
+            page.uncheck("#pref-gpu")
+            sess.wait_js(page, "() => !window.__MOCK.config.gpu_acceleration")
+
             page.click('[data-prefs-tab="language"]')
             sess.wait_js(page, "() => Boolean(document.getElementById('pref-language-select'))")
             assert page.locator('[data-prefs-tab="language"] svg').count() == 1
@@ -254,8 +302,12 @@ def run_suite(shell_dir: Path) -> int:
                 for rtl_code in ("ar", "fa", "ur"):
                     switch_locale(rtl_code)
                     conf.assert_rtl_chrome_and_ltr_isolates(page, expected_lang=rtl_code)
-                # Once app plural keys exist, call:
-                # conf.assert_cldr_plurals(page, "caelcert.count.items", switch_locale)
+                switch_locale("ar")
+                ta_dir = page.evaluate(
+                    "() => { const el = document.querySelector('.field-textarea'); return el ? getComputedStyle(el).direction : null; }"
+                )
+                assert ta_dir == "ltr", f"expected .field-textarea computed direction 'ltr' under ar, got {ta_dir!r}"
+                conf.assert_cldr_plurals(page, "caelcert.count.entries", switch_locale)
                 if "de-CH" in all_locales:
                     switch_locale("de-CH")
                     conf.assert_de_ch_zero_eszett(page, all_locales["de-CH"]["strings"])

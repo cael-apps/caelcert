@@ -31,6 +31,9 @@ use caelcert::age_wb::{
     decrypt_bytes, encrypt_bytes, generate_age_keypair, generate_age_pq_keypair,
     MAX_AGE_INPUT_BYTES,
 };
+use caelcert::cli::{
+    format_help_text, list_profiles_with_vault, parse_cli_args_from, run_with_vault, CliAction,
+};
 use caelcert::clipboard::SecretClipboard;
 use caelcert::codecs::run_codec;
 use caelcert::config::{
@@ -47,9 +50,12 @@ use caelcert::sops::{
     create_new_session, open_sops_file, open_sops_text, render_sops_encrypted,
     save_sops_file_atomic, validate_sops_key_path, SopsSession,
 };
-use caelcert::ssh_audit::{audit_default_user_ssh, audit_ssh_config_file, audit_ssh_config_text};
+use caelcert::ssh_audit::{
+    audit_default_user_ssh, audit_known_hosts_file, audit_ssh_config_file, audit_ssh_config_text,
+};
 use caelcert::vault::{
     default_vault_path, restrict_file_owner_only, EnvVault, OsKeyringStore, MAX_ENV_IMPORT_BYTES,
+    MAX_VAULT_BYTES,
 };
 use caelcert::verify::{
     verify_minisign, verify_sigstore_bundle, verify_sshsig, MAX_ARTIFACT_BYTES,
@@ -131,29 +137,62 @@ fn ensure_file_exists_with_comment(path: &Path, header_comment: &str) {
     }
 }
 
-fn parse_cli_args() -> bool {
-    let mut new_window = false;
-    for arg in std::env::args_os().skip(1) {
-        match arg.to_string_lossy().as_ref() {
-            "-h" | "--help" => {
-                println!(
-                    "{} v{}\n{}\n\nUSAGE:\n  {} [--new-window | -h | -V]",
-                    META.display_name, APP_VERSION, META.description, META.slug
-                );
-                std::process::exit(0);
-            }
-            "-V" | "--version" => {
-                println!("{} {}", META.display_name, APP_VERSION);
-                std::process::exit(0);
-            }
-            "--new-window" => new_window = true,
-            other => {
-                eprintln!("error: unknown option '{other}'");
-                std::process::exit(2);
+#[cfg(target_os = "windows")]
+fn attach_parent_console_if_needed() {
+    unsafe {
+        let _ = windows::Win32::System::Console::AttachConsole(
+            windows::Win32::System::Console::ATTACH_PARENT_PROCESS,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_parent_console_if_needed() {}
+
+fn handle_cli_or_launch_gui() -> bool {
+    match parse_cli_args_from(std::env::args_os()) {
+        Ok(CliAction::LaunchGui { new_window }) => new_window,
+        Ok(CliAction::PrintHelp) => {
+            attach_parent_console_if_needed();
+            println!("{}", format_help_text());
+            std::process::exit(0);
+        }
+        Ok(CliAction::PrintVersion) => {
+            attach_parent_console_if_needed();
+            println!("{} {}", META.display_name, APP_VERSION);
+            std::process::exit(0);
+        }
+        Ok(CliAction::ListProfiles) => {
+            attach_parent_console_if_needed();
+            let vault = EnvVault::new(default_vault_path(&META.data_dir()), OsKeyringStore);
+            match list_profiles_with_vault(&vault) {
+                Ok(out) => {
+                    println!("{out}");
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
             }
         }
+        Ok(CliAction::Run(opts)) => {
+            attach_parent_console_if_needed();
+            let vault = EnvVault::new(default_vault_path(&META.data_dir()), OsKeyringStore);
+            match run_with_vault(&vault, &opts) {
+                Ok(code) => std::process::exit(code),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Err(e) => {
+            attach_parent_console_if_needed();
+            eprintln!("error: {e}");
+            std::process::exit(2);
+        }
     }
-    new_window
 }
 
 fn safe_scale_factor(scale: f64) -> f64 {
@@ -263,7 +302,7 @@ fn load_verify_artifact(artifact_text: &str, use_file: bool) -> Result<Option<Ve
 }
 
 fn main() {
-    let new_window = parse_cli_args();
+    let new_window = handle_cli_or_launch_gui();
 
     let cfg_path = META.config_toml_path();
     let mut cfg: AppConfig = load_from(&cfg_path);
@@ -895,8 +934,11 @@ fn main() {
                             if let Some(path) = rfd::FileDialog::new()
                                 .set_title("Open Certificate, CSR, or PKCS#12 File")
                                 .add_filter(
-                                    "Certificates",
-                                    &["pem", "crt", "cer", "der", "csr", "pfx", "p12"],
+                                    "Certificates & Revocation",
+                                    &[
+                                        "pem", "crt", "cer", "der", "csr", "crl", "ocsp", "ors",
+                                        "pfx", "p12",
+                                    ],
                                 )
                                 .pick_file()
                             {
@@ -987,11 +1029,29 @@ fn main() {
                                 }
                             }
                         }
+                        IpcRequest::AuditKnownHostsFile => {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_title("Select known_hosts File (Read-Only)")
+                                .pick_file()
+                            {
+                                match audit_known_hosts_file(&path) {
+                                    Ok(report) => {
+                                        push_msg(wv, &ServerMessage::SshReport { report })
+                                    }
+                                    Err(e) => push_err(wv, "ssh", e),
+                                }
+                            }
+                        }
                         IpcRequest::AuditSshText {
                             config_text,
                             pubkeys_text,
+                            known_hosts_text,
                         } => {
-                            let report = audit_ssh_config_text(&config_text, &pubkeys_text);
+                            let report = audit_ssh_config_text(
+                                &config_text,
+                                &pubkeys_text,
+                                &known_hosts_text,
+                            );
                             push_msg(wv, &ServerMessage::SshReport { report });
                         }
 
@@ -1119,6 +1179,101 @@ fn main() {
                             Ok(report) => push_msg(wv, &ServerMessage::VaultDiff { report }),
                             Err(e) => push_err(wv, "vault", e),
                         },
+                        IpcRequest::VaultExportBackup {
+                            profile,
+                            passphrase,
+                        } => {
+                            let pw = Zeroizing::new(passphrase);
+                            let filter = profile.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                            match vault.export_encrypted_backup(filter, &pw) {
+                                Ok((bytes, stats)) => {
+                                    let suggested = match filter {
+                                        Some(p) => format!("caelcert-vault-{p}.caelvault"),
+                                        None => "caelcert-vault-backup.caelvault".to_string(),
+                                    };
+                                    if let Some(dst) = rfd::FileDialog::new()
+                                        .set_title("Export Encrypted Vault Backup")
+                                        .add_filter("CaelVault Backup", &["caelvault", "json"])
+                                        .set_file_name(&suggested)
+                                        .save_file()
+                                    {
+                                        let canon_p = dst.parent().and_then(|p| {
+                                            cael_core::util::canonical_local_path(p).ok()
+                                        });
+                                        match atomic_write_file(
+                                            &dst,
+                                            canon_p.as_deref(),
+                                            &bytes,
+                                            MAX_VAULT_BYTES,
+                                        ) {
+                                            Ok(written) => {
+                                                restrict_file_owner_only(&written);
+                                                let filename = strip_bidi_controls(
+                                                    &written.to_string_lossy(),
+                                                );
+                                                push_msg(
+                                                    wv,
+                                                    &ServerMessage::VaultBackupExported {
+                                                        filename,
+                                                        profile_count: stats.profile_count,
+                                                        key_count: stats.key_count,
+                                                    },
+                                                );
+                                            }
+                                            Err(e) => push_err(
+                                                wv,
+                                                "vault",
+                                                format!("Failed to save encrypted backup: {e}"),
+                                            ),
+                                        }
+                                    }
+                                }
+                                Err(e) => push_err(wv, "vault", e),
+                            }
+                        }
+                        IpcRequest::VaultImportBackup {
+                            passphrase,
+                            overwrite_existing,
+                        } => {
+                            let pw = Zeroizing::new(passphrase);
+                            if pw.is_empty() {
+                                push_err(
+                                    wv,
+                                    "vault",
+                                    "Backup passphrase is required.".to_string(),
+                                );
+                                return;
+                            }
+                            if let Some(src) = rfd::FileDialog::new()
+                                .set_title("Restore Encrypted Vault Backup")
+                                .add_filter("CaelVault Backup", &["caelvault", "json"])
+                                .pick_file()
+                            {
+                                match read_bytes_capped(&src, MAX_VAULT_BYTES)
+                                    .map_err(|e| format!("Could not read backup file: {e}"))
+                                    .and_then(|(bytes, _)| {
+                                        vault.import_encrypted_backup(
+                                            &bytes,
+                                            &pw,
+                                            overwrite_existing,
+                                        )
+                                    }) {
+                                    Ok(report) => {
+                                        push_msg(
+                                            wv,
+                                            &ServerMessage::VaultBackupImported { report },
+                                        );
+                                        if let Ok(profiles) = vault.list_profiles_redacted() {
+                                            push_msg(
+                                                wv,
+                                                &ServerMessage::VaultProfiles { profiles },
+                                            );
+                                        }
+                                    }
+                                    Err(e) => push_err(wv, "vault", e),
+                                }
+                            }
+                        }
                         IpcRequest::CopySecret { secret, label } => {
                             let secs = cfg.clipboard_clear_secs;
                             let safe_label = strip_bidi_controls(&label);

@@ -9,6 +9,10 @@ pub const MAX_SSH_CONFIG_BYTES: u64 = 1024 * 1024;
 pub const MAX_INCLUDE_DEPTH: usize = 8;
 pub const MAX_INCLUDE_FILES: usize = 64;
 pub const MAX_SSH_PUBKEY_BYTES: u64 = 64 * 1024;
+pub const MAX_KNOWN_HOSTS_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_KNOWN_HOSTS_DISPLAY: usize = 2_000;
+pub const KEY_AGE_WARN_DAYS: u64 = 365;
+pub const KEY_AGE_ROTATE_DAYS: u64 = 730;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SshHostEntry {
@@ -28,7 +32,33 @@ pub struct SshPublicKeyInfo {
     pub algorithm: String,
     pub fingerprint_sha256: String,
     pub comment: String,
+    pub age_days: Option<u64>,
+    pub rotation_status: String,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SshKnownHostEntry {
+    pub line: usize,
+    pub marker: Option<String>,
+    pub hosts: Vec<String>,
+    pub hashed: bool,
+    pub algorithm: String,
+    pub fingerprint_sha256: String,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SshKnownHostsSummary {
+    pub total_entries: usize,
+    pub hashed_count: usize,
+    pub unhashed_count: usize,
+    pub weak_key_count: usize,
+    pub conflict_count: usize,
+    pub duplicate_count: usize,
+    pub revoked_count: usize,
+    pub cert_authority_count: usize,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,8 +68,36 @@ pub struct SshAuditReport {
     pub duplicate_hosts: Vec<String>,
     pub pq_kex_detected: Vec<String>,
     pub public_keys: Vec<SshPublicKeyInfo>,
+    pub known_hosts: Vec<SshKnownHostEntry>,
+    pub known_hosts_summary: SshKnownHostsSummary,
     pub warnings: Vec<String>,
     pub included_files_count: usize,
+}
+
+pub fn classify_key_age(age_days: Option<u64>) -> (&'static str, Option<String>) {
+    match age_days {
+        None => ("unknown", None),
+        Some(d) if d >= KEY_AGE_ROTATE_DAYS => (
+            "rotate_recommended",
+            Some(format!(
+                "Key file is ~{d} days old (>= {KEY_AGE_ROTATE_DAYS}d); key rotation recommended."
+            )),
+        ),
+        Some(d) if d >= KEY_AGE_WARN_DAYS => (
+            "aging",
+            Some(format!(
+                "Key file is ~{d} days old (>= {KEY_AGE_WARN_DAYS}d); consider scheduling rotation."
+            )),
+        ),
+        Some(_) => ("ok", None),
+    }
+}
+
+fn file_age_days(path: &Path) -> Option<u64> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let elapsed = std::time::SystemTime::now().duration_since(modified).ok()?;
+    Some(elapsed.as_secs() / 86_400)
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -382,6 +440,14 @@ fn find_duplicates(hosts: &[SshHostEntry]) -> Vec<String> {
 }
 
 pub fn audit_public_key_line(source: &str, line: &str) -> Result<SshPublicKeyInfo, String> {
+    audit_public_key_line_with_age(source, line, None)
+}
+
+pub fn audit_public_key_line_with_age(
+    source: &str,
+    line: &str,
+    age_days: Option<u64>,
+) -> Result<SshPublicKeyInfo, String> {
     let pk = PublicKey::from_openssh(line.trim())
         .map_err(|e| format!("Invalid OpenSSH public key: {e}"))?;
     let alg = pk.algorithm();
@@ -410,16 +476,203 @@ pub fn audit_public_key_line(source: &str, line: &str) -> Result<SshPublicKeyInf
         Algorithm::Ecdsa { .. } => {}
         _ => {}
     }
+    let (rot_status, age_warn) = classify_key_age(age_days);
+    if let Some(w) = age_warn {
+        warnings.push(w);
+    }
     Ok(SshPublicKeyInfo {
         source: strip_bidi_controls(source),
         algorithm: alg.to_string(),
         fingerprint_sha256: fp,
         comment,
+        age_days,
+        rotation_status: rot_status.to_string(),
         warnings,
     })
 }
 
-pub fn audit_ssh_config_text(config_text: &str, pubkeys_text: &str) -> SshAuditReport {
+pub fn audit_known_hosts_text(
+    text: &str,
+) -> (Vec<SshKnownHostEntry>, SshKnownHostsSummary, Vec<String>) {
+    let mut entries = Vec::new();
+    let mut summary = SshKnownHostsSummary::default();
+    let mut warnings = Vec::new();
+    let bounded = &text[..floor_char_boundary(text, MAX_KNOWN_HOSTS_BYTES as usize)];
+    if text.len() as u64 > MAX_KNOWN_HOSTS_BYTES {
+        warnings.push("known_hosts input exceeded 2 MiB; truncated.".to_string());
+    }
+
+    let mut seen_host_alg_fp: HashMap<(String, String), HashSet<String>> = HashMap::new();
+    let mut seen_exact: HashSet<(String, String)> = HashSet::new();
+
+    for (idx, raw_line) in bounded.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        let (marker, hosts_tok) = if first == "@cert-authority" || first == "@revoked" {
+            let Some(h) = parts.next() else {
+                warnings.push(format!("known_hosts line {line_no}: missing host field."));
+                continue;
+            };
+            (Some(first.to_string()), h)
+        } else {
+            (None, first)
+        };
+        let Some(key_type) = parts.next() else {
+            warnings.push(format!("known_hosts line {line_no}: missing key type."));
+            continue;
+        };
+        let Some(key_b64) = parts.next() else {
+            warnings.push(format!("known_hosts line {line_no}: missing key material."));
+            continue;
+        };
+
+        let pk_line = format!("{key_type} {key_b64}");
+        let Ok(pk) = PublicKey::from_openssh(&pk_line) else {
+            warnings.push(format!("known_hosts line {line_no}: invalid public key."));
+            continue;
+        };
+
+        let hosts: Vec<String> = hosts_tok
+            .split(',')
+            .filter(|h| !h.is_empty())
+            .map(strip_bidi_controls)
+            .collect();
+        if hosts.is_empty() {
+            warnings.push(format!("known_hosts line {line_no}: empty host field."));
+            continue;
+        }
+        let hashed = !hosts.is_empty() && hosts.iter().all(|h| h.starts_with("|1|"));
+        let alg = pk.algorithm();
+        let alg_str = alg.to_string();
+        let fp = pk.fingerprint(HashAlg::Sha256).to_string();
+        let mut entry_warnings = Vec::new();
+
+        summary.total_entries += 1;
+        if hashed {
+            summary.hashed_count += 1;
+        } else {
+            summary.unhashed_count += 1;
+            if marker.is_none() {
+                entry_warnings.push(
+                    "Unhashed hostname (consider HashKnownHosts yes to reduce metadata leakage)."
+                        .to_string(),
+                );
+            }
+        }
+        if marker.as_deref() == Some("@revoked") {
+            summary.revoked_count += 1;
+        } else if marker.as_deref() == Some("@cert-authority") {
+            summary.cert_authority_count += 1;
+        }
+        if hosts.iter().any(|h| h == "*") {
+            entry_warnings.push("Bare wildcard '*' host entry matches every host.".to_string());
+        }
+
+        let mut is_weak = false;
+        match alg {
+            Algorithm::Dsa => {
+                is_weak = true;
+                entry_warnings.push("Weak/deprecated ssh-dss host key.".to_string());
+            }
+            Algorithm::Rsa { .. } => {
+                if let Some(rsa) = pk.key_data().rsa() {
+                    let bits = rsa.n().as_bytes().len().saturating_mul(8);
+                    if bits < 2048 {
+                        is_weak = true;
+                        entry_warnings.push(format!("Weak RSA host key (~{bits} bits)."));
+                    }
+                }
+                if key_type == "ssh-rsa" {
+                    entry_warnings.push(
+                        "Legacy 'ssh-rsa' algorithm string (SHA-1 signatures deprecated)."
+                            .to_string(),
+                    );
+                }
+            }
+            _ => {}
+        }
+        if is_weak {
+            summary.weak_key_count += 1;
+        }
+
+        if marker.as_deref() != Some("@revoked") {
+            let exact_key = (hosts_tok.to_ascii_lowercase(), fp.clone());
+            if !seen_exact.insert(exact_key) {
+                summary.duplicate_count += 1;
+                entry_warnings.push("Duplicate known_hosts entry.".to_string());
+            }
+            if !hashed {
+                for h in &hosts {
+                    let hk = (h.to_ascii_lowercase(), alg_str.clone());
+                    let fps = seen_host_alg_fp.entry(hk).or_default();
+                    if !fps.is_empty() && !fps.contains(&fp) {
+                        summary.conflict_count += 1;
+                        entry_warnings.push(format!(
+                            "Conflicting {alg_str} fingerprint for host '{h}' (stale key or MITM)."
+                        ));
+                    }
+                    fps.insert(fp.clone());
+                }
+            }
+        }
+
+        if entries.len() < MAX_KNOWN_HOSTS_DISPLAY {
+            entries.push(SshKnownHostEntry {
+                line: line_no,
+                marker,
+                hosts,
+                hashed,
+                algorithm: alg_str,
+                fingerprint_sha256: fp,
+                warnings: entry_warnings,
+            });
+        } else {
+            summary.truncated = true;
+        }
+    }
+
+    if summary.conflict_count > 0 {
+        warnings.push(format!(
+            "Detected {} conflicting host key fingerprint(s) in known_hosts.",
+            summary.conflict_count
+        ));
+    }
+    (entries, summary, warnings)
+}
+
+pub fn audit_known_hosts_file(path: &Path) -> Result<SshAuditReport, String> {
+    let canon = canonical_local_regular_file(path).map_err(|_| {
+        "Refusing to read unsafe, symlinked, or non-regular known_hosts path.".to_string()
+    })?;
+    let (bytes, _) = read_bytes_capped(&canon, MAX_KNOWN_HOSTS_BYTES)
+        .map_err(|e| format!("Could not read known_hosts: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let (known_hosts, known_hosts_summary, warnings) = audit_known_hosts_text(&text);
+    Ok(SshAuditReport {
+        read_only: true,
+        hosts: Vec::new(),
+        duplicate_hosts: Vec::new(),
+        pq_kex_detected: Vec::new(),
+        public_keys: Vec::new(),
+        known_hosts,
+        known_hosts_summary,
+        warnings,
+        included_files_count: 1,
+    })
+}
+
+pub fn audit_ssh_config_text(
+    config_text: &str,
+    pubkeys_text: &str,
+    known_hosts_text: &str,
+) -> SshAuditReport {
     let mut state = ParseState {
         visited: HashSet::new(),
         hosts: Vec::new(),
@@ -457,6 +710,13 @@ pub fn audit_ssh_config_text(config_text: &str, pubkeys_text: &str) -> SshAuditR
         }
     }
 
+    let (known_hosts, known_hosts_summary, kh_warnings) = if known_hosts_text.trim().is_empty() {
+        (Vec::new(), SshKnownHostsSummary::default(), Vec::new())
+    } else {
+        audit_known_hosts_text(known_hosts_text)
+    };
+    state.warnings.extend(kh_warnings);
+
     let duplicate_hosts = find_duplicates(&state.hosts);
     state.pq_kex_detected.sort();
     SshAuditReport {
@@ -465,6 +725,8 @@ pub fn audit_ssh_config_text(config_text: &str, pubkeys_text: &str) -> SshAuditR
         duplicate_hosts,
         pq_kex_detected: state.pq_kex_detected,
         public_keys,
+        known_hosts,
+        known_hosts_summary,
         warnings: state.warnings,
         included_files_count: state.files_count,
     }
@@ -497,8 +759,10 @@ pub fn audit_ssh_config_file(path: &Path) -> Result<SshAuditReport, String> {
         &mut state,
     );
 
-    // Also inspect sibling *.pub files read-only (never touch private keys!).
+    // Also inspect sibling *.pub files and known_hosts read-only (never touch private keys!).
     let mut public_keys = Vec::new();
+    let mut known_hosts = Vec::new();
+    let mut known_hosts_summary = SshKnownHostsSummary::default();
     if let Some(dir) = base_dir.as_deref() {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.filter_map(Result::ok).take(64) {
@@ -512,7 +776,8 @@ pub fn audit_ssh_config_file(path: &Path) -> Result<SshAuditReport, String> {
                                     .file_name()
                                     .map(|n| n.to_string_lossy().into_owned())
                                     .unwrap_or_default();
-                                match audit_public_key_line(&name, first) {
+                                let age = file_age_days(&cp);
+                                match audit_public_key_line_with_age(&name, first, age) {
                                     Ok(info) => public_keys.push(info),
                                     Err(e) => state.warnings.push(format!("{name}: {e}")),
                                 }
@@ -520,6 +785,22 @@ pub fn audit_ssh_config_file(path: &Path) -> Result<SshAuditReport, String> {
                         }
                     }
                 }
+            }
+        }
+        let kh_path = dir.join("known_hosts");
+        if kh_path.exists() {
+            if let Ok(cp) = canonical_local_regular_file(&kh_path) {
+                if let Ok((kh_bytes, _)) = read_bytes_capped(&cp, MAX_KNOWN_HOSTS_BYTES) {
+                    let kh_text = String::from_utf8_lossy(&kh_bytes);
+                    let (entries, summary, kh_warnings) = audit_known_hosts_text(&kh_text);
+                    known_hosts = entries;
+                    known_hosts_summary = summary;
+                    state.warnings.extend(kh_warnings);
+                }
+            } else {
+                state
+                    .warnings
+                    .push("Skipped unsafe/symlinked known_hosts file.".to_string());
             }
         }
     }
@@ -532,6 +813,8 @@ pub fn audit_ssh_config_file(path: &Path) -> Result<SshAuditReport, String> {
         duplicate_hosts,
         pq_kex_detected: state.pq_kex_detected,
         public_keys,
+        known_hosts,
+        known_hosts_summary,
         warnings: state.warnings,
         included_files_count: state.files_count,
     })

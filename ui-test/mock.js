@@ -154,7 +154,7 @@
             type: "update_result",
             result: {
               status: "up_to_date",
-              message: "You are up to date (v0.1.0).",
+              message: "You are up to date (v0.2.0).",
               retry_after_secs: 30,
             },
           });
@@ -208,6 +208,63 @@
                 },
               ],
               csrs: [],
+              crls: [
+                {
+                  index: 0,
+                  label: "X509 CRL",
+                  version: 2,
+                  issuer: "CN=Mock Root CA",
+                  this_update: "2026-12-29T00:00:00Z",
+                  next_update: "2027-01-05T00:00:00Z",
+                  freshness_status: "current",
+                  crl_number: "42",
+                  signature_algorithm: "ecdsa-with-SHA256",
+                  quantum_status: "classical",
+                  sha256_fingerprint: "11:22:33:44:55:66",
+                  total_revoked: 1,
+                  revoked_truncated: false,
+                  revoked_entries: [
+                    {
+                      serial_hex: "0a:0b:0c:0d",
+                      revocation_date: "2026-12-28T12:00:00Z",
+                      reason: "keyCompromise",
+                    },
+                  ],
+                  signature_verified_by_bundle_issuer: true,
+                  matched_bundle_cert_serials: [],
+                  warnings: [],
+                },
+              ],
+              ocsp_responses: [
+                {
+                  index: 0,
+                  label: "OCSP RESPONSE",
+                  response_status: "successful",
+                  response_type: "id-pkix-ocsp-basic",
+                  responder_id: "CN=Mock OCSP Responder",
+                  produced_at: "2026-12-29T12:00:00Z",
+                  signature_algorithm: "ecdsa-with-SHA256",
+                  quantum_status: "classical",
+                  signature_verified: true,
+                  single_responses: [
+                    {
+                      serial_hex: "01",
+                      hash_algorithm: "SHA-256",
+                      issuer_name_hash_hex: "abcd",
+                      issuer_key_hash_hex: "ef01",
+                      cert_status: "good",
+                      revocation_time: null,
+                      revocation_reason: null,
+                      this_update: "2026-12-29T12:00:00Z",
+                      next_update: "2027-01-05T12:00:00Z",
+                      freshness_status: "current",
+                      matches_bundle_cert: true,
+                    },
+                  ],
+                  responder_certs: [],
+                  warnings: [],
+                },
+              ],
               chain: [
                 {
                   cert_index: 0,
@@ -284,7 +341,41 @@
               ],
               duplicate_hosts: [],
               pq_kex_detected: ["mlkem768x25519-sha256"],
-              public_keys: [],
+              public_keys: [
+                {
+                  source: "id_ed25519.pub",
+                  algorithm: "ssh-ed25519",
+                  fingerprint_sha256: "SHA256:mockfp123",
+                  comment: "dev@example.test",
+                  age_days: 410,
+                  rotation_status: "aging",
+                  warnings: ["Key file is ~410 days old (>= 365d); consider scheduling rotation."],
+                },
+              ],
+              known_hosts: [
+                {
+                  line: 1,
+                  marker: null,
+                  hosts: ["prod.example.test"],
+                  hashed: false,
+                  algorithm: "ssh-ed25519",
+                  fingerprint_sha256: "SHA256:mockhostfp",
+                  warnings: [
+                    "Unhashed hostname (consider HashKnownHosts yes to reduce metadata leakage).",
+                  ],
+                },
+              ],
+              known_hosts_summary: {
+                total_entries: 1,
+                hashed_count: 0,
+                unhashed_count: 1,
+                weak_key_count: 0,
+                conflict_count: 0,
+                duplicate_count: 0,
+                revoked_count: 0,
+                cert_authority_count: 0,
+                truncated: false,
+              },
               warnings: [],
               included_files_count: 1,
             },
@@ -304,6 +395,27 @@
             profile: msg.profile,
             key: msg.key,
             value: "MOCK_REVEALED_SECRET_42",
+          });
+          break;
+        }
+        case "vault_export_backup": {
+          emit({
+            type: "vault_backup_exported",
+            filename: "mock-vault.caelvault",
+            profile_count: 1,
+            key_count: 1,
+          });
+          break;
+        }
+        case "vault_import_backup": {
+          emit({
+            type: "vault_backup_imported",
+            report: {
+              profiles_imported: 1,
+              keys_added: 1,
+              keys_updated: 0,
+              keys_skipped: 0,
+            },
           });
           break;
         }

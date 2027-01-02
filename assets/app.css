@@ -221,6 +221,9 @@ body {
   resize: vertical;
   font-family: var(--mono-font);
   line-height: 1.4;
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: start;
 }
 
 .field-textarea.mono-tall {
@@ -230,6 +233,8 @@ body {
 .mono {
   font-family: var(--mono-font);
   word-break: break-all;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 .btn-primary,
@@ -262,6 +267,8 @@ body {
 }
 
 .btn-compact {
+  min-width: 24px;
+  min-height: 24px;
   padding: 4px 8px;
   font-size: calc(11.5px * var(--zoom-scale, 1));
 }
@@ -300,10 +307,40 @@ body {
   font-size: calc(12px * var(--zoom-scale, 1));
 }
 
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(420px, 60vh);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.table-wrapper:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .data-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: calc(12px * var(--zoom-scale, 1));
+}
+
+.table-caption {
+  text-align: start;
+  padding: 6px 8px;
+  font-size: calc(11.5px * var(--zoom-scale, 1));
+  color: var(--text-muted);
+  caption-side: top;
+}
+
+.data-table thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: var(--bg-elevated);
 }
 
 .data-table th,
@@ -317,6 +354,30 @@ body {
 .data-table th {
   color: var(--text-muted);
   font-weight: 600;
+}
+
+.field-hint {
+  font-size: calc(11.5px * var(--zoom-scale, 1));
+  color: var(--text-muted);
+}
+
+.check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(12.5px * var(--zoom-scale, 1));
+}
+
+.pill.ok {
+  border-color: var(--success, var(--accent));
+}
+
+.pill.warn {
+  border-color: var(--warning, var(--accent));
+}
+
+.pill.err {
+  border-color: var(--danger, var(--border));
 }
 
 .kv-list {
@@ -357,6 +418,9 @@ body {
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: start;
 }
 
 .expiry-track {

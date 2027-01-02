@@ -18,6 +18,6 @@ jobs:
     with:
       biome_targets: "assets/app.js assets/app.css ui-test/mock.js"
       locales_dir: "locales"
-      strict_locales: false
+      strict_locales: true
       generate_fixtures: false
       winget_validate: false

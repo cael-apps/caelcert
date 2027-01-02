@@ -7,6 +7,7 @@
     "fallback": "de-DE"
   },
   "strings": {
-    "caelcert.certs.p12_placeholder": "PKCS#12-Passwort (optional, im Speicher genullt)"
+    "caelcert.certs.p12_placeholder": "PKCS#12-Passwort (optional, im Speicher genullt)",
+    "caelcert.prefs.show_ram_metrics_desc": "Standardmässig deaktiviert; bei Deaktivierung erfolgt keine Abfrage."
   }
 }

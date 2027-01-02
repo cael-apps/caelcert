@@ -4,6 +4,7 @@ use caelcert::age_wb::{
     decrypt_bytes, encrypt_bytes, generate_age_keypair, generate_age_pq_keypair,
     validate_age_header_limits, MAX_AGE_RECIPIENTS,
 };
+use caelcert::cli::{list_profiles_with_vault, run_with_vault, RunOptions};
 use caelcert::clipboard::{ClipboardBackend, SecretClipboard};
 use caelcert::codecs::{run_codec, MAX_CODEC_INPUT_BYTES};
 use caelcert::jwt::{decode_jwt, verify_jwt, JwtAlg};
@@ -11,8 +12,11 @@ use caelcert::local_ca::{generate_local_ca_bundle, LocalCaRequest};
 use caelcert::sops::{
     create_new_session, open_sops_text, render_sops_encrypted, save_sops_file_atomic, SopsFormat,
 };
-use caelcert::ssh_audit::{audit_ssh_config_file, audit_ssh_config_text};
-use caelcert::vault::{parse_env_bytes, EnvVault, KeyStore};
+use caelcert::ssh_audit::{
+    audit_known_hosts_file, audit_known_hosts_text, audit_ssh_config_file, audit_ssh_config_text,
+    classify_key_age,
+};
+use caelcert::vault::{parse_env_bytes, EnvVault, KeyStore, MIN_ARGON2_M_KIB};
 use caelcert::verify::{verify_minisign, verify_sigstore_bundle, verify_sshsig};
 use caelcert::x509::{inspect_input_bytes, inspect_pkcs12_bytes, MAX_CERT_INPUT_BYTES};
 use ed25519_dalek::{Signer as EdSigner, SigningKey as EdSigningKey};
@@ -616,14 +620,19 @@ fn test_ssh_config_include_loop_pq_kex_and_weak_algs() {
         .any(|w| w.contains("diffie-hellman-group1-sha1")));
 
     // Hostile UNC IdentityFile blocked
-    let unc_cfg = audit_ssh_config_text("Host evil\n  IdentityFile \\\\attacker\\share\\key\n", "");
+    let unc_cfg = audit_ssh_config_text(
+        "Host evil\n  IdentityFile \\\\attacker\\share\\key\n",
+        "",
+        "",
+    );
     assert!(unc_cfg.hosts[0]
         .warnings
         .iter()
         .any(|w| w.contains("Blocked UNC")));
 
     // Malformed pubkey warning
-    let pasted = audit_ssh_config_text("Host x\n  User bob\n", "ssh-ed25519 NOT_VALID_BASE64\n");
+    let pasted =
+        audit_ssh_config_text("Host x\n  User bob\n", "ssh-ed25519 NOT_VALID_BASE64\n", "");
     assert!(!pasted.warnings.is_empty());
 }
 
@@ -1375,4 +1384,467 @@ fn test_codecs_roundtrip_and_bounds() {
     assert!(run_codec("b64_decode", "!!!not-base64!!!").is_err());
     assert!(run_codec("hex_decode", "zz").is_err());
     assert!(run_codec("hash", &"x".repeat(MAX_CODEC_INPUT_BYTES + 1)).is_err());
+}
+
+// --- v0.2.0: caelcert run CLI Helper ---
+
+#[test]
+fn test_cli_run_injects_env_and_respects_flags() {
+    let dir = TempDir::new().unwrap();
+    let vpath = dir.path().join("env-vault.cael");
+    let ks = MockKeyStore {
+        key: Arc::new(Mutex::new(Ok(None))),
+    };
+    let vault = EnvVault::new(vpath, ks);
+    vault
+        .set_entry("dev", "CAELCERT_TEST_SECRET", "s3cr3t-value-xyz")
+        .unwrap();
+    vault
+        .set_entry("dev", "CAELCERT_TEST_EXISTING", "from-vault")
+        .unwrap();
+
+    // profiles output never leaks secret values
+    let listed = list_profiles_with_vault(&vault).unwrap();
+    assert!(listed.contains("dev (2 keys)"), "unexpected: {listed}");
+    assert!(!listed.contains("s3cr3t-value-xyz"));
+
+    // Fail-closed when profile missing and allow_missing is false
+    #[cfg(windows)]
+    let (shell_cmd, shell_args_echo): (&str, Vec<std::ffi::OsString>) =
+        ("cmd", vec!["/C".into(), "exit 0".into()]);
+    #[cfg(not(windows))]
+    let (shell_cmd, shell_args_echo): (&str, Vec<std::ffi::OsString>) = (
+        "sh",
+        vec![
+            "-c".into(),
+            "printf '%s|%s' \"$CAELCERT_TEST_SECRET\" \"$CAELCERT_TEST_EXISTING\"".into(),
+        ],
+    );
+
+    let missing_res = run_with_vault(
+        &vault,
+        &RunOptions {
+            profile: "nope".to_string(),
+            no_override: false,
+            allow_missing: false,
+            command: shell_cmd.into(),
+            args: shell_args_echo.clone(),
+        },
+    );
+    assert!(missing_res.is_err());
+
+    // allow_missing lets command succeed
+    let ok_missing = run_with_vault(
+        &vault,
+        &RunOptions {
+            profile: "nope".to_string(),
+            no_override: false,
+            allow_missing: true,
+            command: shell_cmd.into(),
+            args: shell_args_echo,
+        },
+    )
+    .unwrap();
+    assert_eq!(ok_missing, 0);
+
+    // Child exit code propagation & real env injection check via exit code
+    #[cfg(windows)]
+    let (check_cmd, check_args): (&str, Vec<std::ffi::OsString>) = (
+        "cmd",
+        vec![
+            "/C".into(),
+            "if \"%CAELCERT_TEST_SECRET%\"==\"s3cr3t-value-xyz\" (exit 0) else (exit 42)".into(),
+        ],
+    );
+    #[cfg(not(windows))]
+    let (check_cmd, check_args): (&str, Vec<std::ffi::OsString>) = (
+        "sh",
+        vec![
+            "-c".into(),
+            "[ \"$CAELCERT_TEST_SECRET\" = \"s3cr3t-value-xyz\" ] || exit 42".into(),
+        ],
+    );
+    let injected = run_with_vault(
+        &vault,
+        &RunOptions {
+            profile: "dev".to_string(),
+            no_override: false,
+            allow_missing: false,
+            command: check_cmd.into(),
+            args: check_args,
+        },
+    )
+    .unwrap();
+    assert_eq!(injected, 0);
+
+    // --no-override preserves existing parent env var (PATH is always set)
+    vault
+        .set_entry("dev", "PATH", "SHOULD_NOT_OVERRIDE")
+        .unwrap();
+    #[cfg(windows)]
+    let (path_cmd, path_args): (&str, Vec<std::ffi::OsString>) = (
+        "cmd",
+        vec![
+            "/C".into(),
+            "if \"%PATH%\"==\"SHOULD_NOT_OVERRIDE\" (exit 9) else (exit 0)".into(),
+        ],
+    );
+    #[cfg(not(windows))]
+    let (path_cmd, path_args): (&str, Vec<std::ffi::OsString>) = (
+        "sh",
+        vec![
+            "-c".into(),
+            "[ \"$PATH\" != \"SHOULD_NOT_OVERRIDE\" ] || exit 9".into(),
+        ],
+    );
+    let preserved = run_with_vault(
+        &vault,
+        &RunOptions {
+            profile: "dev".to_string(),
+            no_override: true,
+            allow_missing: false,
+            command: path_cmd.into(),
+            args: path_args,
+        },
+    )
+    .unwrap();
+    assert_eq!(preserved, 0);
+
+    // Confirm no plaintext .env file was written
+    let env_files: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains(".env"))
+        .collect();
+    assert!(env_files.is_empty());
+}
+
+// --- v0.2.0: Argon2id Encrypted Vault Backup & Restore ---
+
+#[test]
+fn test_vault_argon2id_backup_roundtrip_and_hostile_inputs() {
+    let dir = TempDir::new().unwrap();
+    let ks1 = MockKeyStore {
+        key: Arc::new(Mutex::new(Ok(None))),
+    };
+    let v1 = EnvVault::new(dir.path().join("v1.cael"), ks1);
+    v1.set_entry("dev", "API_KEY", "alpha-secret").unwrap();
+    v1.set_entry("prod", "DB_PASS", "omega-secret").unwrap();
+
+    // Short passphrase rejected
+    let short_pw = Zeroizing::new("too-short".to_string());
+    assert!(v1
+        .export_encrypted_backup_with_params(None, &short_pw, MIN_ARGON2_M_KIB, 1, 1)
+        .is_err());
+
+    let pw = Zeroizing::new("correct horse battery staple".to_string());
+    let (backup_all, stats_all) = v1
+        .export_encrypted_backup_with_params(None, &pw, MIN_ARGON2_M_KIB, 1, 1)
+        .unwrap();
+    assert_eq!(stats_all.profile_count, 2);
+    assert_eq!(stats_all.key_count, 2);
+    let raw_str = std::str::from_utf8(&backup_all).unwrap();
+    assert!(!raw_str.contains("alpha-secret"));
+    assert!(!raw_str.contains("omega-secret"));
+
+    // Single profile export
+    let (backup_one, stats_one) = v1
+        .export_encrypted_backup_with_params(Some("dev"), &pw, MIN_ARGON2_M_KIB, 1, 1)
+        .unwrap();
+    assert_eq!(stats_one.profile_count, 1);
+    assert_eq!(stats_one.key_count, 1);
+
+    // Restore into a second independent vault
+    let ks2 = MockKeyStore {
+        key: Arc::new(Mutex::new(Ok(None))),
+    };
+    let v2 = EnvVault::new(dir.path().join("v2.cael"), ks2);
+    v2.set_entry("dev", "API_KEY", "keep-me").unwrap();
+
+    let merge_rep = v2.import_encrypted_backup(&backup_all, &pw, false).unwrap();
+    assert_eq!(merge_rep.profiles_imported, 2);
+    assert_eq!(merge_rep.keys_added, 1);
+    assert_eq!(merge_rep.keys_skipped, 1);
+    assert_eq!(
+        v2.reveal_entry("dev", "API_KEY").unwrap().as_str(),
+        "keep-me"
+    );
+    assert_eq!(
+        v2.reveal_entry("prod", "DB_PASS").unwrap().as_str(),
+        "omega-secret"
+    );
+
+    let ow_rep = v2.import_encrypted_backup(&backup_one, &pw, true).unwrap();
+    assert_eq!(ow_rep.keys_updated, 1);
+    assert_eq!(
+        v2.reveal_entry("dev", "API_KEY").unwrap().as_str(),
+        "alpha-secret"
+    );
+
+    // Wrong passphrase fails
+    let wrong_pw = Zeroizing::new("wrong passphrase here 123".to_string());
+    assert!(v2
+        .import_encrypted_backup(&backup_all, &wrong_pw, false)
+        .is_err());
+
+    // Tampered KDF param rejected by AAD
+    let mut tampered: serde_json::Value = serde_json::from_slice(&backup_all).unwrap();
+    tampered["kdf"]["t_cost"] = json!(2);
+    let tampered_bytes = serde_json::to_vec(&tampered).unwrap();
+    assert!(v2
+        .import_encrypted_backup(&tampered_bytes, &pw, false)
+        .is_err());
+
+    // DoS KDF params rejected BEFORE running Argon2id
+    let mut dos: serde_json::Value = serde_json::from_slice(&backup_all).unwrap();
+    dos["kdf"]["m_cost_kib"] = json!(1_048_576);
+    dos["kdf"]["t_cost"] = json!(999);
+    let dos_bytes = serde_json::to_vec(&dos).unwrap();
+    let dos_err = v2
+        .import_encrypted_backup(&dos_bytes, &pw, false)
+        .unwrap_err();
+    assert!(
+        dos_err.contains("memory cost"),
+        "unexpected error: {dos_err}"
+    );
+}
+
+// --- v0.2.0: Offline CRL & OCSP Response Inspector ---
+
+fn der_wrap(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    out.extend_from_slice(&der_len(body.len()));
+    out.extend_from_slice(body);
+    out
+}
+
+#[test]
+fn test_crl_and_ocsp_inspection_and_hostile_der() {
+    use rcgen::{
+        CertificateRevocationListParams, KeyIdMethod, RevocationReason, RevokedCertParams,
+        SerialNumber,
+    };
+
+    let now = time::OffsetDateTime::now_utc();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, "Test CRL CA");
+    ca_params.distinguished_name = dn;
+    let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let ca_issuer = Issuer::new(ca_params, ca_key);
+
+    let mut leaf_params = CertificateParams::new(vec!["revoked.example.test".to_string()]).unwrap();
+    leaf_params.serial_number = Some(SerialNumber::from(vec![0x0A, 0x0B, 0x0C, 0x0D]));
+    let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_issuer).unwrap();
+
+    let crl = CertificateRevocationListParams {
+        this_update: now - time::Duration::hours(1),
+        next_update: now + time::Duration::days(7),
+        crl_number: SerialNumber::from(42u64),
+        issuing_distribution_point: None,
+        revoked_certs: vec![RevokedCertParams {
+            serial_number: SerialNumber::from(vec![0x0A, 0x0B, 0x0C, 0x0D]),
+            revocation_time: now - time::Duration::minutes(30),
+            reason_code: Some(RevocationReason::KeyCompromise),
+            invalidity_date: None,
+        }],
+        key_identifier_method: KeyIdMethod::Sha256,
+    }
+    .signed_by(&ca_issuer)
+    .unwrap();
+
+    // Bundle PEM: CA + leaf + CRL -> verifies CRL signature & flags revoked bundle cert
+    let bundle_pem = format!(
+        "{}\n{}\n{}",
+        ca_cert.pem(),
+        leaf_cert.pem(),
+        crl.pem().unwrap()
+    );
+    let rep = inspect_input_bytes(bundle_pem.as_bytes(), now.unix_timestamp()).unwrap();
+    assert_eq!(rep.certificates.len(), 2);
+    assert_eq!(rep.crls.len(), 1);
+    assert_eq!(rep.crls[0].version, 2);
+    assert_eq!(rep.crls[0].freshness_status, "current");
+    assert_eq!(rep.crls[0].crl_number.as_deref(), Some("42"));
+    assert_eq!(rep.crls[0].signature_verified_by_bundle_issuer, Some(true));
+    assert_eq!(rep.crls[0].total_revoked, 1);
+    assert_eq!(rep.crls[0].matched_bundle_cert_serials.len(), 1);
+    assert!(rep.crls[0].revoked_entries[0]
+        .reason
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .contains("compromise"));
+
+    // Standalone DER CRL
+    let der_rep = inspect_input_bytes(crl.der().as_ref(), now.unix_timestamp()).unwrap();
+    assert_eq!(der_rep.format, "CRL (DER)");
+    assert_eq!(der_rep.crls.len(), 1);
+
+    // Non-successful OCSPResponse (tryLater = 3)
+    let ocsp_try_later = der_wrap(0x30, &der_wrap(0x0A, &[3]));
+    let tl_rep = inspect_input_bytes(&ocsp_try_later, now.unix_timestamp()).unwrap();
+    assert_eq!(tl_rep.ocsp_responses.len(), 1);
+    assert_eq!(tl_rep.ocsp_responses[0].response_status, "tryLater");
+
+    // Synthetic successful BasicOCSPResponse (revoked status with keyCompromise reason)
+    let sha256_alg = der_wrap(
+        0x30,
+        &[
+            der_wrap(
+                0x06,
+                &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01],
+            ),
+            der_wrap(0x05, &[]),
+        ]
+        .concat(),
+    );
+    let cert_id = der_wrap(
+        0x30,
+        &[
+            sha256_alg,
+            der_wrap(0x04, &[0x11; 32]),
+            der_wrap(0x04, &[0x22; 32]),
+            der_wrap(0x02, &[0x0A, 0x0B, 0x0C, 0x0D]),
+        ]
+        .concat(),
+    );
+    let gen_time = |s: &str| der_wrap(0x18, s.as_bytes());
+    let revoked_info = der_wrap(
+        0xA1,
+        &[
+            gen_time("20261229000000Z"),
+            der_wrap(0xA0, &der_wrap(0x0A, &[1])),
+        ]
+        .concat(),
+    );
+    let single_resp = der_wrap(
+        0x30,
+        &[
+            cert_id,
+            revoked_info,
+            gen_time("20261229120000Z"),
+            der_wrap(0xA0, &gen_time("20270105120000Z")),
+        ]
+        .concat(),
+    );
+    let responder_id = der_wrap(0xA2, &der_wrap(0x04, &[0xAA; 20]));
+    let tbs = der_wrap(
+        0x30,
+        &[
+            responder_id,
+            gen_time("20261229120000Z"),
+            der_wrap(0x30, &single_resp),
+        ]
+        .concat(),
+    );
+    let sig_alg = der_wrap(
+        0x30,
+        &der_wrap(0x06, &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02]),
+    );
+    let basic_resp = der_wrap(
+        0x30,
+        &[tbs, sig_alg, der_wrap(0x03, &[0x00, 0x01, 0x02])].concat(),
+    );
+    let ocsp_oid = der_wrap(
+        0x06,
+        &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x01],
+    );
+    let resp_bytes = der_wrap(
+        0xA0,
+        &der_wrap(0x30, &[ocsp_oid, der_wrap(0x04, &basic_resp)].concat()),
+    );
+    let ocsp_ok = der_wrap(0x30, &[der_wrap(0x0A, &[0]), resp_bytes].concat());
+
+    let ocsp_rep = inspect_input_bytes(&ocsp_ok, now.unix_timestamp()).unwrap();
+    assert_eq!(ocsp_rep.ocsp_responses.len(), 1);
+    assert_eq!(ocsp_rep.ocsp_responses[0].response_status, "successful");
+    assert_eq!(
+        ocsp_rep.ocsp_responses[0].response_type.as_deref(),
+        Some("id-pkix-ocsp-basic")
+    );
+    assert_eq!(ocsp_rep.ocsp_responses[0].single_responses.len(), 1);
+    let sr = &ocsp_rep.ocsp_responses[0].single_responses[0];
+    assert_eq!(sr.cert_status, "revoked");
+    assert_eq!(sr.revocation_reason.as_deref(), Some("keyCompromise"));
+    assert_eq!(sr.serial_hex, "0a:0b:0c:0d");
+
+    // Truncated / malformed OCSP DER fails cleanly without panic
+    assert!(inspect_input_bytes(&ocsp_ok[..12], now.unix_timestamp()).is_err());
+    assert!(inspect_input_bytes(&[0x30, 0x82, 0xff, 0xff], now.unix_timestamp()).is_err());
+}
+
+// --- v0.2.0: SSH known_hosts Hygiene & Key-Age ---
+
+#[test]
+fn test_ssh_known_hosts_and_key_age_classification() {
+    assert_eq!(classify_key_age(None).0, "unknown");
+    assert_eq!(classify_key_age(Some(10)).0, "ok");
+    assert_eq!(classify_key_age(Some(400)).0, "aging");
+    assert_eq!(classify_key_age(Some(800)).0, "rotate_recommended");
+
+    let mut s1 = [0u8; 32];
+    let mut s2 = [0u8; 32];
+    getrandom::fill(&mut s1).unwrap();
+    getrandom::fill(&mut s2).unwrap();
+    let pk1 = SshPrivateKey::new(
+        KeypairData::Ed25519(Ed25519Keypair::from_seed(&s1)),
+        "host1",
+    )
+    .unwrap()
+    .public_key()
+    .to_openssh()
+    .unwrap();
+    let pk2 = SshPrivateKey::new(
+        KeypairData::Ed25519(Ed25519Keypair::from_seed(&s2)),
+        "host2",
+    )
+    .unwrap()
+    .public_key()
+    .to_openssh()
+    .unwrap();
+
+    let kh_text = format!(
+        "# comment line\n\
+         example.com {pk1}\n\
+         example.com {pk1}\n\
+         example.com {pk2}\n\
+         |1|Zm9vYmFy|YmF6cXV4 {pk1}\n\
+         @cert-authority * {pk1}\n\
+         @revoked revoked.example {pk2}\n\
+         ,,, {pk1}\n\
+         badline onlytwo\n"
+    );
+    let (entries, summary, warnings) = audit_known_hosts_text(&kh_text);
+    assert_eq!(summary.total_entries, 6);
+    assert_eq!(summary.hashed_count, 1);
+    assert_eq!(summary.unhashed_count, 5);
+    assert_eq!(summary.duplicate_count, 1);
+    assert_eq!(summary.conflict_count, 1);
+    assert_eq!(summary.cert_authority_count, 1);
+    assert_eq!(summary.revoked_count, 1);
+    assert!(entries
+        .iter()
+        .any(|e| e.warnings.iter().any(|w| w.contains("wildcard"))));
+    assert!(entries
+        .iter()
+        .filter(|e| e.marker.is_some())
+        .all(|e| !e.warnings.iter().any(|w| w.contains("Unhashed hostname"))));
+    assert!(warnings.iter().any(|w| w.contains("empty host field")));
+    assert!(warnings.iter().any(|w| w.contains("conflicting")));
+
+    // File helper reads cleanly
+    let dir = TempDir::new().unwrap();
+    let kh_path = dir.path().join("known_hosts");
+    std::fs::write(&kh_path, &kh_text).unwrap();
+    let file_rep = audit_known_hosts_file(&kh_path).unwrap();
+    assert_eq!(file_rep.known_hosts_summary.total_entries, 6);
 }

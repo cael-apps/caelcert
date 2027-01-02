@@ -4,7 +4,7 @@ use crate::jwt::{JwtAlg, JwtReport};
 use crate::local_ca::{GeneratedBundleMeta, LocalCaRequest};
 use crate::sops::{SopsEntryMeta, SopsFormat};
 use crate::ssh_audit::SshAuditReport;
-use crate::vault::{EnvDiffReport, EnvParseReport, VaultProfileSummary};
+use crate::vault::{EnvDiffReport, EnvParseReport, VaultBackupImportReport, VaultProfileSummary};
 use crate::verify::VerifyReport;
 use crate::x509::InspectionReport;
 use cael_core::fonts::{SystemFonts, UserFontsPayload};
@@ -76,10 +76,13 @@ pub enum IpcRequest {
     ExportLocalCa,
     AuditDefaultSsh,
     AuditSshFile,
+    AuditKnownHostsFile,
     AuditSshText {
         config_text: String,
         #[serde(default)]
         pubkeys_text: String,
+        #[serde(default)]
+        known_hosts_text: String,
     },
     VaultList,
     VaultSetEntry {
@@ -112,6 +115,16 @@ pub enum IpcRequest {
     VaultDiffExample {
         profile: String,
         example_text: String,
+    },
+    VaultExportBackup {
+        #[serde(default)]
+        profile: Option<String>,
+        passphrase: String,
+    },
+    VaultImportBackup {
+        passphrase: String,
+        #[serde(default)]
+        overwrite_existing: bool,
     },
     CopySecret {
         secret: String,
@@ -303,6 +316,14 @@ pub enum ServerMessage<'a> {
     },
     VaultDiff {
         report: EnvDiffReport,
+    },
+    VaultBackupExported {
+        filename: String,
+        profile_count: usize,
+        key_count: usize,
+    },
+    VaultBackupImported {
+        report: VaultBackupImportReport,
     },
     SopsLoaded {
         format: SopsFormat,

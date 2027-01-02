@@ -8,6 +8,7 @@
   },
   "strings": {
     "caelcert.certs.p12_placeholder": "Contraseña PKCS#12 (opcional, borrada de la memoria)",
-    "caelcert.prefs.match_titlebar_desc": "Tiñe la barra de título de Windows para que coincida con el tema activo."
+    "caelcert.prefs.match_titlebar_desc": "Tiñe la barra de título de Windows para que coincida con el tema activo.",
+    "caelcert.prefs.show_ram_metrics_desc": "Desactivado de forma predeterminada; no se realiza ningún sondeo cuando está desactivado."
   }
 }

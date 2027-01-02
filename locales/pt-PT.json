@@ -12,7 +12,7 @@
     "caelcert.menu.view": "Ver",
     "caelcert.menu.view_aria": "Menu Ver",
     "caelcert.menu.fullscreen": "Alternar ecrã inteiro",
-    "caelcert.certs.open_file": "Abrir ficheiro (.pem/.der/.csr/.pfx/.p12)…",
+    "caelcert.certs.open_file": "Abrir ficheiro (.pem/.der/.csr/.crl/.ocsp/.pfx/.p12)…",
     "caelcert.ssh.open_file": "Abrir ficheiro de configuração…",
     "caelcert.ssh.hosts_title": "Anfitriões ({count}, {files} ficheiro(s))",
     "caelcert.vault.import_file": "Importar ficheiro .env…",
@@ -23,6 +23,8 @@
     "caelcert.age.decrypt_file": "Desencriptar ficheiro…",
     "caelcert.age.file_saved": "Guardado ({mode}): {filename}",
     "caelcert.verify.artifact_placeholder": "Texto do artefacto (ou utilize 'Verificar ficheiro local…' abaixo)…",
-    "caelcert.verify.verify_file": "Verificar ficheiro local…"
+    "caelcert.verify.verify_file": "Verificar ficheiro local…",
+    "caelcert.prefs.show_ram_metrics": "Mostrar métricas de memória na barra de estado",
+    "caelcert.prefs.show_ram_metrics_desc": "Desativado por predefinição; não ocorre qualquer consulta quando desativado."
   }
 }
